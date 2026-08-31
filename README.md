@@ -27,6 +27,8 @@ Para rodar localmente:
 ```bash
 python3 tools/mql5_check.py           # verifica todos os .mq5/.mqh
 python3 tools/test_mql5_check.py      # autoteste do próprio checador
+python3 tools/weight_audit.py         # distribuição de peso do score
+python3 tools/test_weight_audit.py    # autoteste da auditoria
 ```
 
 O que **derruba** a checagem (erro):
@@ -46,12 +48,45 @@ O que gera apenas **aviso**:
 - `#include "arquivo.mqh"` local ausente do repositório. Os cinco cabeçalhos do
   EA não estão versionados aqui, então esse aviso é esperado.
 
-O checador tem autoteste próprio (`tools/test_mql5_check.py`, 14 casos), que o
-workflow executa **antes** da análise: um checador que parou de detectar coisas
-é pior que nenhum, porque dá segurança falsa.
+O checador e a auditoria de pesos têm autoteste próprio
+(`tools/test_mql5_check.py`, 14 casos; `tools/test_weight_audit.py`, 8 casos),
+que o workflow executa **antes** de rodar qualquer um dos dois: uma ferramenta
+que parou de detectar coisas é pior que nenhuma, porque dá segurança falsa.
 
 Validação da versão atual: o checador reprova a v3.2.2 (2 erros, incluindo o
-`InpUseVI`) e aprova a v3.2.3.
+`InpUseVI`) e aprova a v3.2.3 e a v3.2.4.
+
+## Auditoria de pesos
+
+`tools/weight_audit.py` soma o peso nominal dos componentes do score por
+**família** — componentes que leem essencialmente a mesma informação. Roda no
+mesmo workflow, de forma **informativa** (nunca derruba o build).
+
+Ele existe porque o peso real de uma família não aparecia em lugar nenhum do
+código. O peso nominal do MACD é um `input` de 8 pontos; a soma dos seis
+componentes que liam o MACD era 74 — 15,2% de todo o voto. Ninguém decidiu
+isso, aconteceu por acúmulo.
+
+O relatório é o peso **nominal**. Em tempo de execução ele ainda é ajustado
+por regime, classificação leading/lagging e confirmação temporal.
+
+Estado atual (v3.2.4, 37 componentes, peso total 455):
+
+| Família | Peso | % |
+|---------|------|---|
+| Breakout/Vol | 133 | 29,2% |
+| ICT/SMC | 111 | 24,4% |
+| Tendência | 43 | 9,5% |
+| MACD | 42 | 9,2% |
+| Osciladores | 41 | 9,0% |
+| Fluxo/Volume | 32 | 7,0% |
+| Padrões | 26 | 5,7% |
+| VWAP | 20 | 4,4% |
+| Contexto | 7 | 1,5% |
+
+A concentração em Breakout/Vol vem quase toda de `BREAKOUT_MOMENTUM`, que
+sozinho vale 50 pontos (11% do voto) quando ativo. **Isso ainda não foi
+tratado** — está registrado aqui para não sumir de vista.
 
 ## Versão 3.2.3 — revisão de lógica e programação
 
@@ -110,6 +145,44 @@ explicando o que estava errado antes.
 | R35 | `OnTimer` podia bloquear até 15 s por hora no `WebRequest` de licença. |
 | R36 | `aguardandoExecucao` era inoperante em modo síncrono. |
 | R37 | `GetVIScore` e `GetBPRScore` comparavam diferenças de preço contra um ATR convertido para pontos. |
+
+## Versão 3.2.4 — consolidação da família MACD
+
+Seis componentes do score liam o MACD e somavam **74 de 487 pontos de peso —
+15,2% de todo o voto**, para um indicador cujo peso nominal (`InpWeightMACD`)
+é 8. Três deles liam literalmente o mesmo `bufferMACDHist` em recortes
+diferentes do mesmo movimento, então disparavam juntos por construção: uma
+opinião contada três vezes, não confluência.
+
+| # | Mudança |
+|---|---------|
+| R38 | `MACD`, `MACD_FAST`, `MACD_ACCEL` e `MACD_ZC` viraram recortes internos de `GetMACDCompositeScore` e produzem **um** voto, de peso `InpWeightMACD * 2` (16). |
+| R38 | `MACD_DIVERGENCE` segue separado de propósito: mede desacordo entre preço e indicador, não o estado do indicador. |
+| R38 | `MACD_VWAP_PB` caiu de `InpWeightVWAP * 1.5` (18) para `InpWeightVWAP` (12) — é um sinal de VWAP com o MACD confirmando, e o multiplicador inflava as duas famílias ao mesmo tempo. |
+| R38 | `GetIndicatorType("MACD")` passou de `TYPE_LAGGING` para `TYPE_NEUTRAL`: o composto agora mistura recortes leading e lagging, e aplicar qualquer um dos multiplicadores classificaria errado metade dele. |
+| R38 | `CheckTimeConfirmation("MACD")` deixou de reprovar por definição a virada de direção. Isso cortava o peso pela metade exatamente no momento que os recortes precoces existem para detectar. A virada continua sendo confirmada, mas pelo histograma em barras fechadas. |
+
+**Resultado:** família MACD de **74/487 (15,2%)** para **42/455 (9,2%)**.
+Continua sendo o indicador isolado mais pesado do robô, agora com peso
+proporcional ao que ele é.
+
+Como combina: cada lado recebe o **maior** score entre os quatro recortes,
+com um bônus pequeno de concordância (0,85× com um recorte ativo até 1,00×
+com os quatro). A capacidade de detecção é preservada — qualquer recorte
+sozinho ainda gera voto — sem que a concordância entre leituras redundantes
+multiplique o peso.
+
+### O que esta versão NÃO faz
+
+- **Não melhora o winrate por si só.** Ela corrige a *aritmética* do voto.
+  O efeito esperado é o gap entre `buyPct` e `sellPct` ficar mais honesto,
+  o que abre espaço para revisar o `gapThreshold` (hoje rebaixado até 2,5).
+  **O `gapThreshold` não foi alterado** — mexer no limiar de decisão é uma
+  mudança de comportamento e precisa de validação própria.
+- **Não foi validada contra resultado financeiro.** O robô ainda não registra
+  atribuição de P&L por componente, então não existe forma de medir se
+  qualquer poda ajudou ou atrapalhou. Compile no MetaEditor e valide no
+  Strategy Tester antes de operar.
 
 ## Novos parâmetros
 

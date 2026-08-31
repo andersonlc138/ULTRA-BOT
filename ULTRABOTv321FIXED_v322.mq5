@@ -3,7 +3,7 @@
 //+------------------------------------------------------------------+
 #property copyright "Ultra Trading Bot"
 #property link      ""
-#property version   "3.2.3"
+#property version   "3.2.4"
 
 #include "SwingEngine.mqh"
 #include "VolumeProfileEngine.mqh"
@@ -11,7 +11,7 @@
 #include "FreeDataAgent.mqh"
 #include "InstitutionalIdentification.mqh"
 // ============================================================
-// ULTRA-BOT v3.2.3 — Revisão completa de lógica e programação
+// ULTRA-BOT v3.2.4 — Revisão de lógica, programação e pesos
 // ------------------------------------------------------------
 // Esta versão corrige 37 defeitos identificados na revisão do
 // código v3.2.2. Os grupos abaixo resumem o que mudou.
@@ -74,6 +74,37 @@
 // [R35] OnTimer bloqueava até 15s por hora no WebRequest.
 // [R36] aguardandoExecucao era inoperante em modo síncrono.
 // [R37] GetVIScore/GetBPRScore misturavam unidades (preço x pontos).
+// ------------------------------------------------------------
+// v3.2.4 — consolidação da família MACD
+//
+// [R38] Seis componentes do score liam o MACD: "MACD"(8),
+//       "MACD_FAST"(6), "MACD_ACCEL"(12), "MACD_DIVERGENCE"(14),
+//       "MACD_ZC"(16) e "MACD_VWAP_PB"(18) — 74 de 487 pontos
+//       de peso total, 15,2% do voto, para um indicador de peso
+//       nominal 8. Três deles liam literalmente o mesmo
+//       bufferMACDHist em recortes diferentes do mesmo
+//       movimento, então disparavam juntos por construção: uma
+//       opinião contada três vezes, não confluência.
+//       Os quatro recortes de ESTADO do MACD (clássico, fast
+//       3-10-16, aceleração do histograma e cruzamento de zero)
+//       passaram para GetMACDCompositeScore e agora produzem UM
+//       voto, de peso InpWeightMACD*2. MACD_DIVERGENCE segue
+//       separado — mede desacordo entre preço e indicador, não o
+//       estado do indicador. MACD_VWAP_PB caiu de
+//       InpWeightVWAP*1.5 para InpWeightVWAP.
+//       Família MACD: 74/487 (15,2%) -> 42/455 (9,2%).
+//       Medido por tools/weight_audit.py, que passou a existir
+//       nesta versão justamente para essa soma ficar visível.
+//       Efeitos colaterais tratados junto: "MACD" saiu de
+//       TYPE_LAGGING para TYPE_NEUTRAL (virou composto de
+//       recortes leading e lagging) e CheckTimeConfirmation
+//       deixou de reprovar por definição a virada de direção,
+//       que é justamente o que os recortes precoces detectam.
+//
+//       ATENÇÃO: esta mudança corrige a ARITMÉTICA do voto. Ela
+//       não foi validada contra resultado financeiro, porque o
+//       robô ainda não registra atribuição de P&L por
+//       componente. Valide no Strategy Tester antes de operar.
 // ============================================================
 //#property icon      "\\Images\\ultra-bot.ico"
 #property description "Este robô é apenas uma ferramenta de automação e NÃO garante resultados ou lucros."
@@ -1040,6 +1071,10 @@ void   GetDisplacementScore(double &buyScore, double &sellScore);
 void   GetBBSqueezeReleaseScore(double &buyScore, double &sellScore);
 void   GetMACDAccelerationScore(double &buyScore, double &sellScore);
 void   GetMACDDivergenceScore(double &buyScore, double &sellScore);
+// [R38] Consolida os quatro recortes do MACD num voto só.
+void   GetMACDStandardScore(double &buyScore, double &sellScore);
+void   GetMACDZeroCrossScore(double &buyScore, double &sellScore);
+void   GetMACDCompositeScore(double &buyScore, double &sellScore);
 // BREAKOUT MOMENTUM — v3.2.1
 void   UpdateBreakoutMomentumState();
 void   RegisterBreakoutMomentumEntry();
@@ -1327,17 +1362,23 @@ ENUM_INDICATOR_TYPE GetIndicatorType(string name) {
        name == "CANDLE"   || name == "PATTERN"     ||
        name == "CHOCH"    ||                          // NOVO: CHoCH é leading
        name == "EQUAL_LEVELS" ||                      // NOVO: alvos são leading
-       name == "MACD_FAST"          ||  // MACD fast é mais leading
        name == "PULLBACK_ENTRY"      ||  // Pullback entry é leading
        name == "BB_SQUEEZE_RELEASE"  ||  // Squeeze é precoce
 name == "DISPLACEMENT"         ||  // Displacement é precoce
-       name == "MACD_ACCEL"          ||  // Aceleração MACD é precoce
        name == "FVG_PULLBACK"   ||        // FVG pullback é precoce (slide 5)
        name == "ELLIOTT_WAVES")            // Ondas de Elliott são preditivas
         return TYPE_LEADING;
 
+    // [R38] "MACD_FAST" e "MACD_ACCEL" saíram desta lista: deixaram de existir
+    // como componentes próprios e viraram recortes internos do voto "MACD".
+    // O "MACD" também saiu da lista de lagging logo abaixo — agora ele é um
+    // composto de recortes leading (fast, aceleração, cruzamento de zero) e
+    // lagging (cruzamento da linha de sinal). Aplicar qualquer um dos dois
+    // multiplicadores ao conjunto seria classificar errado metade dele, então
+    // ele cai em TYPE_NEUTRAL e entra no score com o peso nominal.
+
     // Lagging: confirmam APÓS o preço
-    if(name == "MA"        || name == "MACD"        || name == "ADX"   || name == "BB" ||
+    if(name == "MA"        || name == "ADX"   || name == "BB" ||
        name == "VOLUME"    || name == "SR"           ||
        name == "MULTI_TREND" ||
        name == "SUPERTREND"  ||                       // SuperTrend confirma tendência
@@ -5337,7 +5378,20 @@ bool CheckTimeConfirmation(string indicatorName) {
         bool currentDirection = bufferMACD[0] > bufferMACDSignal[0];
         bool previousDirection = bufferMACD[1] > bufferMACDSignal[1];
 
-        if(currentDirection != previousDirection) return false;
+        if(currentDirection != previousDirection) {
+            // [R38] Antes isto reprovava de saída, cortando o peso pela metade.
+            // Fazia sentido quando "MACD" era só o cruzamento da linha de sinal
+            // (um indicador de confirmação). Agora o voto "MACD" agrega também
+            // os recortes precoces — aceleração do histograma e cruzamento de
+            // zero — que existem justamente para pegar a virada: exigir
+            // persistência penalizaria o componente exatamente no momento em
+            // que ele foi projetado para detectar.
+            // A virada continua tendo que ser confirmada, mas pelo histograma
+            // em BARRAS FECHADAS ([1] vs [2]) em vez de reprovada por definição.
+            if(ArraySize(bufferMACDHist) < 3) return false;
+            if(currentDirection) return (bufferMACDHist[1] > bufferMACDHist[2]);
+            return (bufferMACDHist[1] < bufferMACDHist[2]);
+        }
 
         if(ArraySize(bufferMACDHist) >= 2) {
             if(currentDirection && bufferMACDHist[0] < bufferMACDHist[1]) return false;
@@ -10100,72 +10154,26 @@ void CalculateIndicatorScores(IndicatorScore &scores[]) {
     }
     count++;
 
-    // ----- 3. MACD Padrao -----
-    // FALHA CRITICA IDENTIFICADA: crossover buy com MACD=-0.989, Signal=-1.492 gerava score 1.0
-    // "Menos bearish" NAO é bullish — o score deve ser proporcional à posicao do MACD vs zero
+    // ----- 3. MACD (composto) -----
+    // [R38] Antes existiam SEIS componentes lendo o MACD — "MACD"(8),
+    // "MACD_FAST"(6), "MACD_ACCEL"(12), "MACD_DIVERGENCE"(14), "MACD_ZC"(16)
+    // e "MACD_VWAP_PB"(18) — somando 74 de 487 pontos de peso, 15,2% do voto
+    // total. Cinco liam a mesma diferença de duas EMAs e três liam o mesmo
+    // bufferMACDHist, então disparavam juntos por construção: era uma opinião
+    // contada várias vezes, não confluência.
+    // Agora os quatro recortes de ESTADO do MACD ficam dentro de
+    // GetMACDCompositeScore e produzem UM voto, com peso 2x o InpWeightMACD.
+    // MACD_DIVERGENCE (item 29B) segue separado: mede desacordo entre preço e
+    // indicador, não o estado do indicador.
     scores[count].name      = "MACD";
-    scores[count].weight    = InpWeightMACD;
+    scores[count].weight    = InpWeightMACD * 2.0;
     scores[count].buyScore  = 0.0;
     scores[count].sellScore = 0.0;
-    if(macdValid && ArraySize(bufferMACD)>1 && ArraySize(bufferMACDSignal)>1) {
-        double histMin = (atrValid && ArraySize(bufferATR)>1 && bufferATR[1]>0)
-                         ? bufferATR[1] * 0.02
-                         : 0.5;
-
-        // --- Crossover ---
-        bool crossBull = (bufferMACD[0] > bufferMACDSignal[0] && bufferMACD[1] <= bufferMACDSignal[1]);
-        bool crossBear = (bufferMACD[0] < bufferMACDSignal[0] && bufferMACD[1] >= bufferMACDSignal[1]);
-
-        if(crossBull) {
-            // FIX FALHA 1: escalar score pelo nivel do MACD em relacao ao zero
-            // Crossover acima do zero    → score 1.0 (forte, momentum confirmado)
-            // Crossover proximo do zero  → score 0.65 (moderado, recuperacao)
-            // Crossover em zona negativa → score 0.30 (fraco, "menos bearish" apenas)
-            double macdLevel = bufferMACD[1]; // nivel na barra do crossover
-            if(macdLevel > histMin)          scores[count].buyScore = 1.00;  // acima zero
-            else if(macdLevel > -histMin)    scores[count].buyScore = 0.65;  // perto zero
-            else                             scores[count].buyScore = 0.30;  // zona negativa
-        } else if(crossBear) {
-            double macdLevel = bufferMACD[1];
-            if(macdLevel < -histMin)         scores[count].sellScore = 1.00; // abaixo zero
-            else if(macdLevel < histMin)     scores[count].sellScore = 0.65; // perto zero
-            else                             scores[count].sellScore = 0.30; // zona positiva
-        }
-        // --- Score parcial: histograma acelerando SEM crossover ---
-        // Exige que o MACD ja esteja do lado certo do zero
-        else if(ArraySize(bufferMACDHist) > 2) {
-            bool histBullish = bufferMACDHist[1] >  histMin &&
-                               bufferMACDHist[1] > bufferMACDHist[2] &&
-                               bufferMACD[1] > 0;
-            bool histBearish = bufferMACDHist[1] < -histMin &&
-                               bufferMACDHist[1] < bufferMACDHist[2] &&
-                               bufferMACD[1] < 0;
-            if(histBullish) scores[count].buyScore  = 0.5;
-            if(histBearish) scores[count].sellScore = 0.5;
-
-            // --- Score de tendência estabelecida ---
-            // Quando MACD está há múltiplas barras do mesmo lado do zero
-            // sem novo crossover — tendência em curso, pontuar moderadamente
-            // Resolve o bug onde MACD fica 0/0 em tendências estabelecidas
-            if(scores[count].buyScore == 0 && scores[count].sellScore == 0 &&
-               ArraySize(bufferMACD) > 3) {
-                // FIX v3.2: reduzir de 3 barras para 2 barras mínimas
-                // Era: bufferMACD[1] < 0 && bufferMACD[2] < 0 && bufferMACD[3] < 0
-                // Agora: apenas 2 barras fechadas consistentes + signal alinhado
-                bool persistBear = bufferMACD[1] < 0 && bufferMACD[2] < 0 &&
-                                   bufferMACD[1] < bufferMACDSignal[1]; // ainda abaixo do signal
-                bool persistBull = bufferMACD[1] > 0 && bufferMACD[2] > 0 &&
-                                   bufferMACD[1] > bufferMACDSignal[1];
-                // Score proporcional à força: quanto mais negativo/positivo, mais forte
-                double macdStrengthBear = (atrValid && ArraySize(bufferATR)>1 && bufferATR[1]>0) ?
-                                          MathMin(MathAbs(bufferMACD[1]) / (bufferATR[1] * 0.05), 1.0) : 0.35;
-                double macdStrengthBull = (atrValid && ArraySize(bufferATR)>1 && bufferATR[1]>0) ?
-                                          MathMin(MathAbs(bufferMACD[1]) / (bufferATR[1] * 0.05), 1.0) : 0.35;
-                // Score reduzido: tendência confirmada mas sem nova aceleração
-                if(persistBear) scores[count].sellScore = MathMax(0.30, MathMin(macdStrengthBear * 0.5, 0.55));
-                if(persistBull) scores[count].buyScore  = MathMax(0.30, MathMin(macdStrengthBull * 0.5, 0.55));
-            }
-        }
+    {
+        double mcBuy, mcSell;
+        GetMACDCompositeScore(mcBuy, mcSell);
+        scores[count].buyScore  = mcBuy;
+        scores[count].sellScore = mcSell;
     }
     count++;
 
@@ -10610,20 +10618,9 @@ void CalculateIndicatorScores(IndicatorScore &scores[]) {
     }
     count++;
 
-    // ----- 22. MACD Fast 3-10-16 (NOVO — Linda Raschke) -----
-    // Research: 3x mais rápido que 12-26-9, captura momentum 2-3 candles antes
-    scores[count].name      = "MACD_FAST";
-    scores[count].weight    = 6.0; // peso menor — complementar ao MACD padrão
-    scores[count].buyScore  = 0.0;
-    scores[count].sellScore = 0.0;
-    if(handleMACDFast != INVALID_HANDLE) {
-        double mfBuy, mfSell;
-        UpdateMACDFastBuffer();
-        GetMACDFastScore(mfBuy, mfSell);
-        scores[count].buyScore  = mfBuy;
-        scores[count].sellScore = mfSell;
-    }
-    count++;
+    // ----- 22. (vago) -----
+    // [R38] O MACD Fast 3-10-16 deixou de ser um voto próprio: virou o recorte
+    // 2 de GetMACDCompositeScore, junto com os demais recortes do MACD.
 
     // ----- 23. Session Bias Intraday (NOVO) -----
     // Research: viés ADR do dia anterior define direção de alta probabilidade
@@ -10702,19 +10699,9 @@ void CalculateIndicatorScores(IndicatorScore &scores[]) {
     }
     count++;
 
-    // ----- 29. MACD Histogram Acceleration (zero-cross antecipado) -----
-    // Quando histograma vira direção E acelera = entrada mais precoce que cruzamento
-    scores[count].name      = "MACD_ACCEL";
-    scores[count].weight    = 12.0;
-    scores[count].buyScore  = 0.0;
-    scores[count].sellScore = 0.0;
-    {
-        double maBuy, maSell;
-        GetMACDAccelerationScore(maBuy, maSell);
-        scores[count].buyScore  = maBuy;
-        scores[count].sellScore = maSell;
-    }
-    count++;
+    // ----- 29. (vago) -----
+    // [R38] A aceleração do histograma MACD deixou de ser um voto próprio:
+    // virou o recorte 3 de GetMACDCompositeScore.
 
     // ----- 29B. MACD Histogram Divergence -----
     // Detecta divergência entre preço e histograma MACD:
@@ -10793,58 +10780,10 @@ void CalculateIndicatorScores(IndicatorScore &scores[]) {
         count++;
     }
 
-    // ----- 35. MACD_ZERO_CROSS — zero-line cross score -----
-    // MACD cruzando de negativo para positivo (ou vice-versa) é o sinal
-    // mais forte do indicador — indica virada de momentum TOTAL
-    // Peso 2× o MACD normal para ter influência relevante no score total
-    {
-        scores[count].name      = "MACD_ZC";
-        scores[count].weight    = InpWeightMACD * 2.0;
-        scores[count].buyScore  = 0.0;
-        scores[count].sellScore = 0.0;
-        if(macdValid && ArraySize(bufferMACD)>5 && ArraySize(bufferMACDHist)>2) {
-            double histZC    = bufferMACDHist[1];
-            double atrZC     = (atrValid && ArraySize(bufferATR)>1 && bufferATR[1]>0) ?
-                                bufferATR[1] : 1.0;
-            double histMinZC = atrZC * 0.03;
-
-            // FIX v3.2: Janela ampliada de 2 → 5 barras com score decrescente por idade
-            // Antes só detectava ZC nas últimas 2 barras — perdia cruzamentos recentes mas válidos
-            bool zcBull1 = (bufferMACD[2] <= 0 && bufferMACD[1] > 0); // 1 barra atrás
-            bool zcBull2 = (ArraySize(bufferMACD)>3) && (bufferMACD[3] <= 0 && bufferMACD[2] > 0); // 2 barras
-            bool zcBull3 = (ArraySize(bufferMACD)>4) && (bufferMACD[4] <= 0 && bufferMACD[3] > 0); // 3 barras
-            bool zcBull4 = (ArraySize(bufferMACD)>5) && (bufferMACD[5] <= 0 && bufferMACD[4] > 0); // 4 barras
-
-            bool zcBear1 = (bufferMACD[2] >= 0 && bufferMACD[1] < 0);
-            bool zcBear2 = (ArraySize(bufferMACD)>3) && (bufferMACD[3] >= 0 && bufferMACD[2] < 0);
-            bool zcBear3 = (ArraySize(bufferMACD)>4) && (bufferMACD[4] >= 0 && bufferMACD[3] < 0);
-            bool zcBear4 = (ArraySize(bufferMACD)>5) && (bufferMACD[5] >= 0 && bufferMACD[4] < 0);
-
-            // Score decrescente pela idade: ZC recente = mais forte
-            double ageMult = 1.0;
-            bool anyZCBull = false, anyZCBear = false;
-            if(zcBull1)                     { ageMult = 1.00; anyZCBull = true; }
-            else if(zcBull2)                { ageMult = 0.85; anyZCBull = true; }
-            else if(zcBull3)                { ageMult = 0.70; anyZCBull = true; }
-            else if(zcBull4 && histZC > 0)  { ageMult = 0.55; anyZCBull = true; } // válido só se hist ainda positivo
-
-            double ageMullBear = 1.0;
-            if(zcBear1)                     { ageMullBear = 1.00; anyZCBear = true; }
-            else if(zcBear2)                { ageMullBear = 0.85; anyZCBear = true; }
-            else if(zcBear3)                { ageMullBear = 0.70; anyZCBear = true; }
-            else if(zcBear4 && histZC < 0)  { ageMullBear = 0.55; anyZCBear = true; }
-
-            if(anyZCBull && histZC > histMinZC) {
-                double ratio = MathMin(MathAbs(histZC) / (atrZC * 0.20), 1.0);
-                scores[count].buyScore  = (0.65 + ratio * 0.30) * ageMult;
-            }
-            if(anyZCBear && histZC < -histMinZC) {
-                double ratio = MathMin(MathAbs(histZC) / (atrZC * 0.20), 1.0);
-                scores[count].sellScore = (0.65 + ratio * 0.30) * ageMullBear;
-            }
-        }
-        count++;
-    }
+    // ----- 35. (vago) -----
+    // [R38] O cruzamento da linha zero deixou de ser um voto próprio: virou o
+    // recorte 4 de GetMACDCompositeScore. Ele lia o mesmo bufferMACDHist que
+    // "MACD" e "MACD_ACCEL" — três votos disparando no mesmo movimento.
 
     // ----- 34. MACD_VWAP_PULLBACK — setup de alta probabilidade -----
     // Lógica: preço recuou até a VWAP (suporte/resistência intraday)
@@ -10852,7 +10791,10 @@ void CalculateIndicatorScores(IndicatorScore &scores[]) {
     // Este score COMPLEMENTA o VWAP direction filter do gate 17A
     if(InpUseVWAP && g_vwapValid && g_vwapValue > 0 && macdValid) {
         scores[count].name      = "MACD_VWAP_PB";
-        scores[count].weight    = InpWeightVWAP * 1.5; // peso 50% maior que VWAP sozinho
+        // [R38] Era InpWeightVWAP * 1.5 (18 pontos). O multiplicador inflava as
+        // DUAS famílias ao mesmo tempo: este é um sinal de VWAP com o MACD
+        // apenas confirmando, então o peso da VWAP sozinha é o correto.
+        scores[count].weight    = InpWeightVWAP;
         scores[count].buyScore  = 0.0;
         scores[count].sellScore = 0.0;
 
@@ -15336,6 +15278,214 @@ void GetMACDAccelerationScore(double &buyScore, double &sellScore) {
     if(recentCrossBear && rsiOkBear) { sellScore = 0.90; return; }
     if(accelBear && h0 < 0 && rsiOkBear) { sellScore = 0.75; return; }
     if(momVirandoBear && rsiOkBear)  { sellScore = 0.60; return; }
+}
+
+//+------------------------------------------------------------------+
+//| [R38] GetMACDStandardScore                                       |
+//| Recorte clássico do MACD 12-26-9: cruzamento da linha de sinal   |
+//| escalado pela posição em relação ao zero, com fallbacks de       |
+//| histograma acelerando e de tendência já estabelecida.            |
+//| Era o corpo do componente "MACD" (item 3) de                     |
+//| CalculateIndicatorScores; virou função para que a composta       |
+//| possa combiná-lo com os demais recortes num voto só.             |
+//+------------------------------------------------------------------+
+void GetMACDStandardScore(double &buyScore, double &sellScore) {
+    buyScore  = 0.0;
+    sellScore = 0.0;
+
+    if(!macdValid || ArraySize(bufferMACD) <= 1 || ArraySize(bufferMACDSignal) <= 1)
+        return;
+
+    double histMin = (atrValid && ArraySize(bufferATR) > 1 && bufferATR[1] > 0)
+                     ? bufferATR[1] * 0.02
+                     : 0.5;
+
+    // --- Crossover ---
+    // FALHA CRITICA IDENTIFICADA: crossover buy com MACD=-0.989, Signal=-1.492
+    // gerava score 1.0. "Menos bearish" NAO é bullish — o score é escalado
+    // pela posicao do MACD em relacao ao zero.
+    bool crossBull = (bufferMACD[0] > bufferMACDSignal[0] && bufferMACD[1] <= bufferMACDSignal[1]);
+    bool crossBear = (bufferMACD[0] < bufferMACDSignal[0] && bufferMACD[1] >= bufferMACDSignal[1]);
+
+    if(crossBull) {
+        // Crossover acima do zero    → score 1.0 (forte, momentum confirmado)
+        // Crossover proximo do zero  → score 0.65 (moderado, recuperacao)
+        // Crossover em zona negativa → score 0.30 (fraco, "menos bearish" apenas)
+        double macdLevel = bufferMACD[1]; // nivel na barra do crossover
+        if(macdLevel > histMin)          buyScore = 1.00;  // acima zero
+        else if(macdLevel > -histMin)    buyScore = 0.65;  // perto zero
+        else                             buyScore = 0.30;  // zona negativa
+        return;
+    }
+    if(crossBear) {
+        double macdLevel = bufferMACD[1];
+        if(macdLevel < -histMin)         sellScore = 1.00; // abaixo zero
+        else if(macdLevel < histMin)     sellScore = 0.65; // perto zero
+        else                             sellScore = 0.30; // zona positiva
+        return;
+    }
+
+    // --- Score parcial: histograma acelerando SEM crossover ---
+    // Exige que o MACD ja esteja do lado certo do zero
+    if(ArraySize(bufferMACDHist) <= 2) return;
+
+    bool histBullish = bufferMACDHist[1] >  histMin &&
+                       bufferMACDHist[1] > bufferMACDHist[2] &&
+                       bufferMACD[1] > 0;
+    bool histBearish = bufferMACDHist[1] < -histMin &&
+                       bufferMACDHist[1] < bufferMACDHist[2] &&
+                       bufferMACD[1] < 0;
+    if(histBullish) buyScore  = 0.5;
+    if(histBearish) sellScore = 0.5;
+
+    // --- Score de tendência estabelecida ---
+    // Quando MACD está há múltiplas barras do mesmo lado do zero sem novo
+    // crossover — tendência em curso, pontuar moderadamente. Resolve o bug
+    // onde o MACD ficava 0/0 em tendências já estabelecidas.
+    if(buyScore == 0 && sellScore == 0 && ArraySize(bufferMACD) > 3) {
+        bool persistBear = bufferMACD[1] < 0 && bufferMACD[2] < 0 &&
+                           bufferMACD[1] < bufferMACDSignal[1]; // ainda abaixo do signal
+        bool persistBull = bufferMACD[1] > 0 && bufferMACD[2] > 0 &&
+                           bufferMACD[1] > bufferMACDSignal[1];
+        // Score proporcional à força: quanto mais afastado do zero, mais forte
+        double macdStrength = (atrValid && ArraySize(bufferATR) > 1 && bufferATR[1] > 0) ?
+                              MathMin(MathAbs(bufferMACD[1]) / (bufferATR[1] * 0.05), 1.0) : 0.35;
+        // Score reduzido: tendência confirmada mas sem nova aceleração
+        if(persistBear) sellScore = MathMax(0.30, MathMin(macdStrength * 0.5, 0.55));
+        if(persistBull) buyScore  = MathMax(0.30, MathMin(macdStrength * 0.5, 0.55));
+    }
+}
+
+//+------------------------------------------------------------------+
+//| [R38] GetMACDZeroCrossScore                                      |
+//| Recorte do cruzamento da linha zero, com janela de 4 barras e    |
+//| score decrescente pela idade do cruzamento. Era o componente     |
+//| "MACD_ZC" (item 35) de CalculateIndicatorScores.                 |
+//+------------------------------------------------------------------+
+void GetMACDZeroCrossScore(double &buyScore, double &sellScore) {
+    buyScore  = 0.0;
+    sellScore = 0.0;
+
+    if(!macdValid || ArraySize(bufferMACD) <= 5 || ArraySize(bufferMACDHist) <= 2)
+        return;
+
+    double histZC    = bufferMACDHist[1];
+    double atrZC     = (atrValid && ArraySize(bufferATR) > 1 && bufferATR[1] > 0) ?
+                        bufferATR[1] : 1.0;
+    double histMinZC = atrZC * 0.03;
+
+    // Janela de 4 barras com score decrescente por idade: um cruzamento de
+    // zero recente vale mais que um de quatro barras atrás.
+    bool zcBull1 = (bufferMACD[2] <= 0 && bufferMACD[1] > 0); // 1 barra atrás
+    bool zcBull2 = (ArraySize(bufferMACD) > 3) && (bufferMACD[3] <= 0 && bufferMACD[2] > 0);
+    bool zcBull3 = (ArraySize(bufferMACD) > 4) && (bufferMACD[4] <= 0 && bufferMACD[3] > 0);
+    bool zcBull4 = (ArraySize(bufferMACD) > 5) && (bufferMACD[5] <= 0 && bufferMACD[4] > 0);
+
+    bool zcBear1 = (bufferMACD[2] >= 0 && bufferMACD[1] < 0);
+    bool zcBear2 = (ArraySize(bufferMACD) > 3) && (bufferMACD[3] >= 0 && bufferMACD[2] < 0);
+    bool zcBear3 = (ArraySize(bufferMACD) > 4) && (bufferMACD[4] >= 0 && bufferMACD[3] < 0);
+    bool zcBear4 = (ArraySize(bufferMACD) > 5) && (bufferMACD[5] >= 0 && bufferMACD[4] < 0);
+
+    double ageMultBull = 1.0;
+    bool   anyZCBull   = false;
+    if(zcBull1)                     { ageMultBull = 1.00; anyZCBull = true; }
+    else if(zcBull2)                { ageMultBull = 0.85; anyZCBull = true; }
+    else if(zcBull3)                { ageMultBull = 0.70; anyZCBull = true; }
+    else if(zcBull4 && histZC > 0)  { ageMultBull = 0.55; anyZCBull = true; } // só se hist ainda positivo
+
+    double ageMultBear = 1.0;
+    bool   anyZCBear   = false;
+    if(zcBear1)                     { ageMultBear = 1.00; anyZCBear = true; }
+    else if(zcBear2)                { ageMultBear = 0.85; anyZCBear = true; }
+    else if(zcBear3)                { ageMultBear = 0.70; anyZCBear = true; }
+    else if(zcBear4 && histZC < 0)  { ageMultBear = 0.55; anyZCBear = true; }
+
+    if(anyZCBull && histZC > histMinZC) {
+        double ratio = MathMin(MathAbs(histZC) / (atrZC * 0.20), 1.0);
+        buyScore = (0.65 + ratio * 0.30) * ageMultBull;
+    }
+    if(anyZCBear && histZC < -histMinZC) {
+        double ratio = MathMin(MathAbs(histZC) / (atrZC * 0.20), 1.0);
+        sellScore = (0.65 + ratio * 0.30) * ageMultBear;
+    }
+}
+
+//+------------------------------------------------------------------+
+//| [R38] GetMACDCompositeScore                                      |
+//|                                                                  |
+//| POR QUE ESTA FUNÇÃO EXISTE                                       |
+//| A v3.2.3 tinha SEIS componentes de voto lendo o MACD: "MACD"(8), |
+//| "MACD_FAST"(6), "MACD_ACCEL"(12), "MACD_DIVERGENCE"(14),         |
+//| "MACD_ZC"(16) e "MACD_VWAP_PB"(18) — 74 de 487 pontos de peso    |
+//| total, 15,2% do voto. Cinco deles leem a mesma diferença de duas |
+//| EMAs; três leem literalmente o mesmo bufferMACDHist em recortes  |
+//| diferentes do mesmo movimento.                                   |
+//|                                                                  |
+//| Isso NÃO é confluência, é a mesma opinião contada várias vezes:  |
+//| quando o MACD vira, os três disparam juntos por construção. O    |
+//| efeito colateral era inflar o bloco de tendência do score        |
+//| ponderado, o que ajudou a empurrar o gapThreshold da decisão até |
+//| 2,5 para o robô conseguir operar.                                |
+//|                                                                  |
+//| Esta função mantém os quatro recortes de ESTADO do MACD          |
+//| (clássico, fast 3-10-16, aceleração do histograma e cruzamento   |
+//| de zero) mas devolve UM voto. MACD_DIVERGENCE segue separado de  |
+//| propósito: ele mede desacordo entre preço e indicador, não o     |
+//| estado do indicador — é informação genuinamente diferente.       |
+//|                                                                  |
+//| COMBINAÇÃO: o lado recebe o maior score entre os recortes, com   |
+//| um bônus pequeno de concordância (0.85x com um recorte ativo até |
+//| 1.00x com os quatro). Assim a capacidade de detecção é           |
+//| preservada — qualquer recorte sozinho ainda gera voto — sem que  |
+//| a concordância entre leituras redundantes multiplique o peso.    |
+//+------------------------------------------------------------------+
+void GetMACDCompositeScore(double &buyScore, double &sellScore) {
+    buyScore  = 0.0;
+    sellScore = 0.0;
+
+    // Escalares, não um array: o MQL5 não aceita elemento de array como
+    // argumento de parâmetro por referência (`double &`).
+    double bStd = 0.0, sStd = 0.0;   // recorte 1 — MACD clássico 12-26-9
+    double bFst = 0.0, sFst = 0.0;   // recorte 2 — MACD Fast 3-10-16
+    double bAcc = 0.0, sAcc = 0.0;   // recorte 3 — aceleração do histograma
+    double bZC  = 0.0, sZC  = 0.0;   // recorte 4 — cruzamento da linha zero
+
+    // Recorte 1 — cruzamento da linha de sinal, escalado pela posição vs zero.
+    GetMACDStandardScore(bStd, sStd);
+
+    // Recorte 2 — mesma construção, períodos mais curtos (Linda Raschke).
+    // Precisa do buffer próprio atualizado.
+    if(handleMACDFast != INVALID_HANDLE) {
+        UpdateMACDFastBuffer();
+        GetMACDFastScore(bFst, sFst);
+    }
+
+    // Recorte 3 — entrada mais precoce que o cruzamento.
+    GetMACDAccelerationScore(bAcc, sAcc);
+
+    // Recorte 4 — cruzamento da linha zero, com decaimento por idade.
+    GetMACDZeroCrossScore(bZC, sZC);
+
+    double b[4]; b[0] = bStd; b[1] = bFst; b[2] = bAcc; b[3] = bZC;
+    double s[4]; s[0] = sStd; s[1] = sFst; s[2] = sAcc; s[3] = sZC;
+
+    double bestBuy = 0.0, bestSell = 0.0;
+    int    agreeBuy = 0,  agreeSell = 0;
+    for(int i = 0; i < 4; i++) {
+        if(b[i] > 0.0) { agreeBuy++;  if(b[i] > bestBuy)  bestBuy  = b[i]; }
+        if(s[i] > 0.0) { agreeSell++; if(s[i] > bestSell) bestSell = s[i]; }
+    }
+
+    // Bônus de concordância limitado: 1 recorte = 0.85x, 4 recortes = 1.00x.
+    // O teto de 1.0 é o mesmo dos demais componentes do score ponderado.
+    if(agreeBuy  > 0) buyScore  = MathMin(bestBuy  * (0.85 + 0.05 * (double)(agreeBuy  - 1)), 1.0);
+    if(agreeSell > 0) sellScore = MathMin(bestSell * (0.85 + 0.05 * (double)(agreeSell - 1)), 1.0);
+
+    if(debugEhPermitido && (buyScore > 0 || sellScore > 0))
+        Print(StringFormat("MACD_COMP | std=%.2f/%.2f fast=%.2f/%.2f accel=%.2f/%.2f zc=%.2f/%.2f"
+                           " -> B=%.2f(%d) S=%.2f(%d)",
+                           bStd, sStd, bFst, sFst, bAcc, sAcc, bZC, sZC,
+                           buyScore, agreeBuy, sellScore, agreeSell));
 }
 
 void GetVIScore(double &buyScore, double &sellScore) {
