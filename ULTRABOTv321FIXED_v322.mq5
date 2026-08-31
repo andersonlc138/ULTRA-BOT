@@ -1052,7 +1052,7 @@ void   GetVWAPMTFScore(double &buyScore, double &sellScore);
 void   DetectElliottWaves();
 void   GetElliottWaveScore(double &buyScore, double &sellScore);
 bool   ValidateElliottFibRatio(double ratio, double target, double tolerance);
-double ElliottFibQuality(double w1, double w2, double w3, double w4);
+double ElliottFibQuality(double w1Len, double w2Retrace, double w3Len, double w4Retrace);
 string ElliottWaveName(ENUM_ELLIOTT_WAVE wave);
 bool OverlapsExisting(double newLower, double newUpper);
 double GetATRValue();
@@ -1174,7 +1174,7 @@ bool IsWithinTradingHours();
 bool IsTradingDay();
 bool CheckSpread(bool allowBreakoutMomentum = false);
 void ExecuteTrade(SignalData &signal);
-double CalculateLotSize(double slPips);
+double CalculateLotSize(double slPoints);
 void ManageOpenPositions();
 void ApplyTrailingStop(ulong ticket, long posType, double openPrice, double currentPrice, double currentSL);
 void CalculateSupportResistance();
@@ -16932,22 +16932,22 @@ void ApplyCompletedTradeStats(double netProfit) {
 //| ProcessClosedDeal — lógica unificada para deal fechado          |
 //| Chamada por OnTradeTransaction (primário) e OnTrade (fallback)  |
 //+------------------------------------------------------------------+
-void ProcessClosedDeal(ulong ticket) {
-    if(ticket == 0 || !HistoryDealSelect(ticket)) return;
-    if(HistoryDealGetInteger(ticket, DEAL_MAGIC) != InpMagicNumber) return;
-    if(HistoryDealGetString(ticket, DEAL_SYMBOL) != _Symbol) return;
-    ENUM_DEAL_ENTRY entry = (ENUM_DEAL_ENTRY)HistoryDealGetInteger(ticket, DEAL_ENTRY);
+void ProcessClosedDeal(ulong dealTicket) {
+    if(dealTicket == 0 || !HistoryDealSelect(dealTicket)) return;
+    if(HistoryDealGetInteger(dealTicket, DEAL_MAGIC) != InpMagicNumber) return;
+    if(HistoryDealGetString(dealTicket, DEAL_SYMBOL) != _Symbol) return;
+    ENUM_DEAL_ENTRY entry = (ENUM_DEAL_ENTRY)HistoryDealGetInteger(dealTicket, DEAL_ENTRY);
     if(entry != DEAL_ENTRY_OUT && entry != DEAL_ENTRY_OUT_BY) return;
-    if(IsDealAlreadyProcessed(ticket)) return;
-    MarkDealProcessed(ticket);
+    if(IsDealAlreadyProcessed(dealTicket)) return;
+    MarkDealProcessed(dealTicket);
 
     // O P&L diário é acumulado por deal; o trade/win-rate é contabilizado
     // uma única vez quando o ciclo da posição chega a volume zero.
-    double dealProfit = GetNetDealResult(ticket);
+    double dealProfit = GetNetDealResult(dealTicket);
     stats.dailyProfit += dealProfit;
     stats.totalProfit += dealProfit;
 
-    ulong positionIdentifier = (ulong)HistoryDealGetInteger(ticket, DEAL_POSITION_ID);
+    ulong positionIdentifier = (ulong)HistoryDealGetInteger(dealTicket, DEAL_POSITION_ID);
     if(positionIdentifier > 0) {
         if(IsPositionIdentifierOpen(positionIdentifier)) return; // partial close
         if(IsPositionCycleProcessed(positionIdentifier)) return;
