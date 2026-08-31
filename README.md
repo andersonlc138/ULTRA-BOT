@@ -14,6 +14,45 @@ O EA depende dos seguintes cabeçalhos, que precisam estar na mesma pasta:
 - `FreeDataAgent.mqh`
 - `InstitutionalIdentification.mqh`
 
+## Checagem automática
+
+O repositório roda uma análise estática a cada push e pull request
+(`.github/workflows/mql5-check.yml`). Ela **não substitui o MetaEditor** — é um
+pré-filtro que pega, sem precisar do compilador da MetaQuotes, a classe de erro
+que passou despercebida na v3.2.2: um `input` usado mas nunca declarado, que
+impedia a compilação do EA inteiro.
+
+Para rodar localmente:
+
+```bash
+python3 tools/mql5_check.py           # verifica todos os .mq5/.mqh
+python3 tools/test_mql5_check.py      # autoteste do próprio checador
+```
+
+O que **derruba** a checagem (erro):
+
+- delimitadores desbalanceados (`{}`, `()`, `[]`);
+- identificador `InpXxx` usado sem declaração `input`/`sinput`/`extern`;
+- argumento padrão declarado no protótipo **e** na definição (o MQL5 rejeita);
+- função com protótipo, sem definição no arquivo, mas que é chamada;
+- número de parâmetros divergente entre protótipo e definição.
+
+O que gera apenas **aviso**:
+
+- protótipo declarado, nunca definido e nunca chamado;
+- divergência apenas no nome de um parâmetro;
+- chamada a identificador não resolvido (pode ser função interna do MQL5 fora
+  da lista do checador — confira antes de tratar como problema);
+- `#include "arquivo.mqh"` local ausente do repositório. Os cinco cabeçalhos do
+  EA não estão versionados aqui, então esse aviso é esperado.
+
+O checador tem autoteste próprio (`tools/test_mql5_check.py`, 14 casos), que o
+workflow executa **antes** da análise: um checador que parou de detectar coisas
+é pior que nenhum, porque dá segurança falsa.
+
+Validação da versão atual: o checador reprova a v3.2.2 (2 erros, incluindo o
+`InpUseVI`) e aprova a v3.2.3.
+
 ## Versão 3.2.3 — revisão de lógica e programação
 
 A v3.2.3 corrige 37 defeitos encontrados numa revisão linha a linha da v3.2.2.
