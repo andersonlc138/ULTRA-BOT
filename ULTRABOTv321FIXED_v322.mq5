@@ -3,7 +3,7 @@
 //+------------------------------------------------------------------+
 #property copyright "Ultra Trading Bot"
 #property link      ""
-#property version   "3.2.2"
+#property version   "3.2.3"
 
 #include "SwingEngine.mqh"
 #include "VolumeProfileEngine.mqh"
@@ -11,36 +11,69 @@
 #include "FreeDataAgent.mqh"
 #include "InstitutionalIdentification.mqh"
 // ============================================================
-// ULTRA-BOT v3.2.2 — Correções de execução, risco e idempotência
+// ULTRA-BOT v3.2.3 — Revisão completa de lógica e programação
 // ------------------------------------------------------------
-// NOVO: BREAKOUT_MOMENTUM detector (bar[0] viva)
-//   - Captura spikes explosivos como o de $1.300 em M5
-//   - Parâmetros: InpUseBreakoutMomentum, InpBMMinBodyPct, etc.
-//   - Bypass de spread (até 2.5× o limite normal)
-//   - Bypass de threshold de confluência (mínimo 45)
-//   - Bypass de confirmação de 2 velas (entrada imediata)
-//   - Cooldown configurável após entrada (padrão 3 barras)
-//   - Score ponderado: 50% ATR + 30% corpo + 20% volume
-// ============================================================
-// ------------------------------------------------------------
-// FIX 01: PULLBACK_ENTRY duplicado removido de CalculateIndicatorScores
-// FIX 02: RSI zona neutra (45-55) gera sinal direcional de momentum fraco
-// FIX 03: STOCH zona neutra (20-80) usa K vs D para sinal direcional
-// FIX 04: CCI zona neutra (-100/+100) usa posição + direção para score
-// FIX 05: Williams %R zona neutra (-80/-20) usa posição normalizada
-// FIX 06: ROC limiar adaptativo por categoria (0.10% cripto vs 0.25% forex)
-// FIX 07: SEASONAL limiar reduzido 0.60/0.40 → 0.55/0.45
-// FIX 08: DOM fallback para VI zones quando Level2 não disponível (ex: BTCUSD#)
-// FIX 09: MACD_ZC janela ampliada de 2 → 5 barras com score decrescente por idade
-// FIX 10: MACD_VWAP_PB proximidade VWAP de 0.8×ATR → 1.5×ATR
-// FIX 11: PREMIUM_DISCOUNT multiplicador mínimo 0.05 → 0.15 (evita IND_ZERO)
-// FIX 12: MACD persist scoring de 3 barras → 2 barras + score proporcional à força
-// FIX 13: DetectBBSqueeze usa barra fechada [1] e detecta early-release (0.90-1.20)
-// FIX 14: GetBBSqueezeReleaseScore corrige retorno prematuro + fase early-release
-// FIX 15: SR distância adaptativa por categoria (BTCUSD: 40% do ATR em pontos)
-// FIX 16: DetectEqualHighsLows usa ATR[1] + tolerância 0.15→0.20
-// FIX 17: DetectBreakerBlocks usa ATR[1] (barra fechada)
-// FIX 18: MACD_DIVERGENCE minPD de 0.4×ATR → 0.2×ATR (adequado para M5)
+// Esta versão corrige 37 defeitos identificados na revisão do
+// código v3.2.2. Os grupos abaixo resumem o que mudou.
+//
+// [R01] InpUseVI não declarado — impedia a compilação.
+// [R02] Filtros 10.1-10.5 (Swing/VolProfile/Agents) eram código
+//       morto: liam signal.signal antes da decisão ser tomada.
+//       Movidos para depois da decisão (bloco 12B).
+// [R03] signal.confidence não controlava nada (nunca passava de
+//       0.8). Agora há confidenceBase + qualityRatio e um gate
+//       real (InpConfidenceDecayFloor).
+// [R04] bufferATR estava 1 barra à frente dos demais buffers
+//       (CopyBuffer com offset 1). Alinhado em offset 0: agora
+//       [0]=barra viva e [1]=última fechada, como os comentários.
+// [R05] CheckBullish/BearishDivergence com comparações invertidas
+//       (detectavam divergência oculta, não regular).
+// [R06] GetMACDDivergenceScore multiplicava por point em vez de
+//       comparar direto — divergência nunca disparava.
+// [R07] DetectHarmonicPattern lia X..D em ordem cronológica
+//       invertida (D era o swing mais antigo).
+// [R08] DetectBreakerBlocks fazia ArrayFree no início, zerando
+//       barsAge/tested a cada candle.
+// [R09] InitializeIndicators ignorava falha crítica em conta de
+//       debug (if(!debugEhPermitido) return false).
+// [R10] ConfigureOperationMode/AdaptStrategyToRegime desfaziam
+//       AdjustParametersForAsset sem recriar handles.
+// [R11] Bloco isNewCandle do OnTick rodava antes de
+//       UpdateIndicatorBuffers (buffers da barra anterior).
+// [R12] DetectBOSOrderBlocks rodava antes de DetectSwingPoints.
+// [R13] CheckIndicatorReversal era chamada dentro do loop de
+//       posições (O(N²) + fechamento durante a iteração).
+// [R14] Bypass de spread do Breakout Momentum era inalcançável
+//       (CheckSpread bloqueava antes em OnTick).
+// [R15] signal.reason sobrescrito com '=' na decisão final.
+// [R16] signal.confluence quase sempre >= 60 (gate inócuo).
+// [R17] KILLZONE/SESSION_BIAS/VWAP/VWAP_MTF nunca retornavam 0/0
+//       e diluíam o score ponderado.
+// [R18] viZones crescia sem limite.
+// [R19] bprZones era calculado e nunca usado.
+// [R20] GetSeasonalProb recarregava milhares de barras por sinal.
+// [R21] Remoção de 18 funções mortas + protótipo sem definição.
+// [R22] ManageOpenPositions misturava SelectByIndex com
+//       PositionSelectByTicket.
+// [R23] CheckPartialTP comparava SELL contra bid (deve ser ask).
+// [R24] Log do breakeven dividia por _Digits em vez de point.
+// [R25] IsSpreadAcceptable e CheckSpread usavam conversões
+//       diferentes de pips.
+// [R26] CheckCandlePatterns nunca retornava Morning/Evening Star.
+// [R27] Filtro RSI+BB duplicado (GWS §11 e OnTick) com limiares
+//       conflitantes.
+// [R28] stats.maxDrawdown/peakBalance nunca eram atualizados.
+// [R29] Acurácia do ensemble ML podia colapsar para ~0.
+// [R30] DetectSwingPoints era condicional, mas Elliott, CHoCH,
+//       Harmônico, BOS e SL estrutural dependem dele.
+// [R31] AddSRLevel deixava strength passar de 10.
+// [R32] CalculateVolatilityPercentile usava offset de ATR
+//       inconsistente.
+// [R33] Comentário da ordem podia passar de 31 caracteres.
+// [R34] GetKillzoneScore calculava barsInSession e descartava.
+// [R35] OnTimer bloqueava até 15s por hora no WebRequest.
+// [R36] aguardandoExecucao era inoperante em modo síncrono.
+// [R37] GetVIScore/GetBPRScore misturavam unidades (preço x pontos).
 // ============================================================
 //#property icon      "\\Images\\ultra-bot.ico"
 #property description "Este robô é apenas uma ferramenta de automação e NÃO garante resultados ou lucros."
@@ -314,8 +347,21 @@ input int      InpDOMProximityPoints = 30;        // Distância em pontos para c
 input double   InpDOMWallThresholdPercent = 20.0; // % do volume total para considerar "parede"
 input int      InpDOMDataTimeout = 5;             // Timeout em segundos para considerar dados obsoletos
 
+input group "=== ICT: VOLUME IMBALANCE / BPR ==="
+// [R01] InpUseVI era usado em DetectVolumeImbalances() mas nunca declarado.
+//       Sem esta linha o EA não compila.
+input bool     InpUseVI = true;                   // Usar Volume Imbalance (zonas de volume)
+input double   InpWeightVI = 8.0;                 // Peso do Volume Imbalance
+input int      InpVIMaxZones = 60;                // [R18] Máximo de zonas VI mantidas em memória
+input bool     InpUseBPR = true;                  // Usar Balanced Price Range (FVGs opostos)
+input double   InpWeightBPR = 10.0;               // Peso do BPR
+
 input group "=== CONFLUÊNCIA E FILTROS ==="
 input int      InpMinConfluence = 60;                            // Score mínimo (0-100)
+// [R03] Piso de qualidade: o sinal é descartado quando as penalidades
+//       acumuladas derrubam a confiança abaixo desta fração da confiança
+//       original. 1.0 = qualquer penalidade rejeita; 0 = filtro desligado.
+input double   InpConfidenceDecayFloor = 0.55;                   // Piso de decaimento da confiança (0=off)
 input bool     InpRequireMTFConfirm = true;                      // Confirmação Multi-Timeframe
 input bool     InpUseMarketRegimeFilter = true;                  // Filtrar por regime de mercado
 input bool     InpUseVolatilityFilter = true;                    // Filtrar por volatilidade
@@ -621,6 +667,12 @@ SweepShiftContext g_sweepShift;
 struct SignalData {
     ENUM_SIGNAL_TYPE  signal;
     double            confidence;
+    // [R03] confidenceBase guarda a confiança no instante em que a direção foi
+    // decidida. A razão confidence/confidenceBase (qualityRatio) é o que os
+    // boosts e penalidades realmente movem — e agora é usada de fato:
+    //  - CalculateRiskParameters aperta o SL quando a razão > 1.05
+    //  - GenerateWeightedSignal rejeita quando a razão < InpConfidenceDecayFloor
+    double            confidenceBase;
     int               confluence;
     double            suggestedSL;
     double            suggestedTP;
@@ -832,15 +884,8 @@ struct VIZone {
 };
 VIZone viZones[];         // Array global VI
 
-// ===== ICT Arrays: BPR (Balanced Price Range) =====
-struct BPRZone {
-    double   high;        // Topo da consolidação
-    double   low;         // Fundo da consolidação
-    datetime startTime;
-    bool     active;
-    int      barsInRange; // Candles dentro do range
-};
-BPRZone bprZones[];       // Array global BPR
+// [R19] struct BPRZone e o array bprZones[] foram removidos junto com
+// DetectBPRZones(): nada no EA lia esses dados.
 
 // ========== NOVAS VARIÁVEIS PARA O CALENDÁRIO CORRIGIDO ==========
 ulong             g_monitoredEventId = 0;   // ID do evento que estamos monitorando
@@ -927,6 +972,16 @@ bool              ma50Valid, ma200Valid, sarValid, obvValid, mfiValid;
 int               ATRPeriodAdjusted, RSIPeriodAdjusted, BBPeriodAdjusted;
 double            BBDeviationAdjusted;
 
+// [R10] Linha de base efetiva: valor consolidado depois de aplicar o modo de
+// operação E a calibração por ativo. AdaptStrategyToRegime deriva os ajustes
+// de regime destes valores — antes derivava direto de InpATRPeriod/InpRSIPeriod,
+// o que jogava fora o ATR(50) do ouro e o ATR(100) da cripto no primeiro
+// mudança de regime.
+int               g_baseATRPeriod    = 14;
+int               g_baseRSIPeriod    = 14;
+int               g_baseBBPeriod     = 20;
+double            g_baseBBDeviation  = 2.0;
+
 // Calendário Econômico
 EconomicEvent     upcomingEvents[];
 datetime          lastNewsCheck = 0;
@@ -967,7 +1022,6 @@ ENUM_SIGNAL_TYPE GetReversalSignal();
 void ResetReversalAfterEntry();
 void DetectFVGs();
 void DetectVolumeImbalances();
-void DetectBPRZones();
 void GetVIScore(double &buyScore, double &sellScore);
 void GetBPRScore(double &buyScore, double &sellScore);
 double GetCELevel(int fvgIndex);
@@ -978,7 +1032,6 @@ bool   CalculateSuperTrend(int period, double multiplier, ENUM_TIMEFRAMES tf,
 void   UpdateSuperTrend();
 void   GetSuperTrendScore(double &buyScore, double &sellScore);
 void   CheckPartialTP();
-bool   CheckSpaceForMomentum(ENUM_SIGNAL_TYPE dir, double entryPrice, double slPoints);
 bool   DetectWickRejectionAtFVG(bool isBullishFVG);
 double GetDisplacementFibLevel(bool isBullish, double &fibHigh, double &fibLow);
 void   GetFVGPullbackScore(double &buyScore, double &sellScore);
@@ -1033,8 +1086,6 @@ void AddOrderBlockFromFVG(datetime time, double low, double high, bool isBullish
 void AddOrderBlockFromBOS(int index);
 void DetectSwingPoints(int lookback);
 ENUM_MARKET_STRUCTURE GetMarketStructure();
-bool CheckBOS(bool bullish);
-bool CheckLiquidityGrab(bool bullish);
 double CalculateMarketDrift(bool isBuySignal);
 bool DetectH4LiquiditySweep(bool &isBullish, double &sweepLevel, double &targetLevel);
 bool CheckM5ShiftAfterSweep(bool bullishSweep);
@@ -1044,28 +1095,24 @@ void TrainNeuralNetwork(NeuralNetwork &net, double &features[], ENUM_SIGNAL_TYPE
 void Backpropagate(NeuralNetwork &net, double &inputs[], double target);
 double Activate(double x);
 double ActivateDerivative(double x);
-void CollectMLSampleWithResult(ENUM_SIGNAL_TYPE signal, double profit);
 void CheckEconomicCalendar();
-bool IsHighImpactNewsPeriod();
 void GetRelevantEconomicEvents(EconomicEvent &events[]);
 ENUM_MARKET_REGIME DetectMarketRegime();
 //SignalData GenerateWeightedSignal();
 void CalculateIndicatorScores(IndicatorScore &scores[]);
 double CalculatePositionSizeKelly(double winRate, double avgWin, double avgLoss);
-void AdaptStrategyToRegime();
+bool AdaptStrategyToRegime();
 double CalculateVolatilityPercentile();
-void UpdateMLWithTradeResult(ulong ticket);
 void VerifyNeuralNetworkIntegrity();
 string GetCurrencyFromCountryId(ulong countryId);
 void SortEventsByTime(EconomicEvent &events[]);
 void CheckNewsFallback();
 double PredictSingleNetwork(NeuralNetwork &net, double &inputs[]);
 void ExtractFeatures(double &features[]);
-double CalculatePositionSizeVolatility();
+double CalculatePositionSizeVolatility(double slRealPoints = 0);
 ENUM_CANDLE_PATTERN CheckCandlePatterns();
 double Sigmoid(double x);
 double SigmoidDerivative(double x);
-void CheckAllIndicatorsCritical();
 bool VerifyAllIndicators();  // NOVA: Verifica todos os indicadores
 
 // Watchdog de Conexão
@@ -1077,7 +1124,9 @@ void AttemptConnectionRecovery();
 bool VerifyCriticalIndicators();
 bool CheckDataQuality();
 bool IsRegimeFavorableForTrading(ENUM_MARKET_REGIME regime);
-bool IsSpreadAcceptable();
+bool IsSpreadAcceptable(bool allowBreakoutMomentum = false);
+double GetSpreadPips();
+double GetMaxSpreadPips(bool allowBreakoutMomentum);
 double AdjustWeightByRegime(double baseWeight, string indicatorName);
 bool IsIndicatorRequiringConfirmation(string indicatorName);
 bool CheckTimeConfirmation(string indicatorName);
@@ -1087,10 +1136,6 @@ bool IsBearishPattern(ENUM_CANDLE_PATTERN pattern);
 string GetPatternName(ENUM_CANDLE_PATTERN pattern);
 
 // Protótipos para divergência DI+ e DI-
-bool CheckDIPlusDIMinusDivergence(double &diPlusBuffer[], double &diMinusBuffer[], double &priceBuffer[], int &divergenceType);
-int DetectDIDivergencePattern(double &diPlusBuffer[], double &diMinusBuffer[], double &priceBuffer[]);
-double CalculateDIDivergenceStrength(double &diPlusBuffer[], double &diMinusBuffer[], double &priceBuffer[], int patternType);
-void AnalyzeDIDivergenceConfluence(double &diPlusBuffer[], double &diMinusBuffer[], double &priceBuffer[], double &bullishStrength, double &bearishStrength, string &divergenceReasons);
 
 //+------------------------------------------------------------------+
 //|                                                                  |
@@ -1104,14 +1149,12 @@ string SafeSymbolName(string sym);
 //|                                                                  |
 //+------------------------------------------------------------------+
 bool IsIndicatorValid(string indicatorName);
-ENUM_TIMEFRAMES GetHigherTimeframe();
 bool CheckBullishDivergence();
 bool CheckBearishDivergence();
 double CalculateMomentumScore();
 double GetVolumeConfirmation();
 double GetRegimeMultiplier(ENUM_MARKET_REGIME regime);
 bool CheckMTFConfirmation(bool buySignal, bool sellSignal);
-double CalculateEnhancedConfidence(double signalPct, int primarySignals, int oppositeSignals, int totalSignals);
 void CalculateRiskParameters(SignalData &signal);
 
 // Funções existentes mantidas
@@ -1125,12 +1168,11 @@ void ConfigureEnergy();
 void DetectAssetCategory();
 void PrintSymbolInfo();
 bool InitializeIndicators();
-int CountValidIndicators();
 bool UpdateIndicatorBuffers();
 void ReleaseIndicators();
 bool IsWithinTradingHours();
 bool IsTradingDay();
-bool CheckSpread();
+bool CheckSpread(bool allowBreakoutMomentum = false);
 void ExecuteTrade(SignalData &signal);
 double CalculateLotSize(double slPips);
 void ManageOpenPositions();
@@ -1143,7 +1185,6 @@ void LoadMLModel();
 void CheckNewDay();
 void ResetDailyStats();
 void CheckDailyLimits();
-void AdjustDynamicLot();
 void CloseAllPositions(string reason);
 int GetSlippageForAsset();
 ENUM_TIMEFRAMES GetMTFPeriod();
@@ -1248,7 +1289,12 @@ bool ContaAutorizada(long account) {
 
     string url     = "https://metatrader.h2systech.com.br";
     string headers = "Content-Type: application/json";
-    int res = WebRequest("POST", url, headers, 15000, postData, response, resultHeader);
+    // [R35] Timeout reduzido de 15s para 3s. WebRequest é SÍNCRONO e roda na
+    // thread do EA: com 15s, a verificação horária de licença disparada pelo
+    // OnTimer podia congelar todo o processamento (ticks, trailing, gestão de
+    // posições) por 15 segundos. Falha de rede já é tratada como "licença OK"
+    // logo abaixo, então um timeout curto não tem custo funcional.
+    int res = WebRequest("POST", url, headers, 3000, postData, response, resultHeader);
 
     // [FIX #5] Erros de rede (res <= 0) NÃO são conta inválida
     if(res <= 0) {
@@ -1525,87 +1571,67 @@ SessionKillzone GetCurrentKillzone() {
 }
 
 void GetKillzoneScore(double &buyScore, double &sellScore) {
-    buyScore  = 0.5;
-    sellScore = 0.5;
+    // [R17] Antes esta função NUNCA retornava 0/0: o piso era 0.3/0.3 (fora da
+    // killzone) ou 0.5/0.5 (dentro). Como o laço de ponderação só ignora um
+    // indicador quando max(buy,sell) <= 0.1, a KILLZONE entrava em totalWeight
+    // (peso 12) e em activeIndicators em TODOS os ciclos, mesmo sem informação
+    // direcional alguma — empurrando buyPct/sellPct para baixo e inflando o
+    // denominador de agreementRatio. O mesmo vale para SESSION_BIAS, VWAP e
+    // VWAP_MTF, corrigidos nas respectivas funções.
+    //
+    // Regra nova: a killzone só pontua quando (a) a sessão é de qualidade e
+    // (b) existe um viés direcional real (VWAP, MA9/MA21 ou regime). Sem viés,
+    // devolve 0/0 e sai da média ponderada.
+    buyScore  = 0.0;
+    sellScore = 0.0;
 
     SessionKillzone kz = GetCurrentKillzone();
-    if(!kz.isActive || kz.qualityMult < 0.8) {
-        buyScore  = 0.3;
-        sellScore = 0.3;
-        return;
-    }
+    if(!kz.isActive || kz.qualityMult < 0.8) return;   // sessão fraca: sem voto
 
-    double bid   = SymbolInfoDouble(_Symbol, SYMBOL_BID);
-    double point = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
-    double atr   = (atrValid && ArraySize(bufferATR)>0) ? bufferATR[0] : point*10;
+    double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
 
-    // FIX BUG 5: Score direcional baseado no viés da sessão
-    // Killzone sozinha não sabe a direção — mas pode usar indicadores rápidos de bias:
-    // 1. Posição relativa ao VWAP (se disponível)
-    // 2. Direção do MA9 vs MA21
-    // 3. Regime atual de mercado
-    // Score base: dentro de killzone = qualidade aumentada mas equilibrada
+    // Score base proporcional à qualidade da sessão (0.55 a 0.85)
     double baseScore = MathMin(0.55 * kz.qualityMult / 2.0, 0.85);
 
-    // Determinar viés direcional da sessão
+    // ── Contagem de viés direcional ──────────────────────────────────
+    int biasVotes = 0;   // >0 = bullish, <0 = bearish
     double biasBuy  = baseScore;
     double biasSell = baseScore;
 
     // Viés 1: VWAP — instituições operam acima/abaixo do VWAP
     if(g_vwapValid && g_vwapValue > 0) {
-        if(bid > g_vwapValue * 1.0001) {      // claramente acima do VWAP
-            biasBuy  *= 1.30;
-            biasSell *= 0.70;
-        } else if(bid < g_vwapValue * 0.9999) { // claramente abaixo do VWAP
-            biasSell *= 1.30;
-            biasBuy  *= 0.70;
+        if(bid > g_vwapValue * 1.0001) {
+            biasBuy  *= 1.30; biasSell *= 0.70; biasVotes++;
+        } else if(bid < g_vwapValue * 0.9999) {
+            biasSell *= 1.30; biasBuy  *= 0.70; biasVotes--;
         }
     }
 
-    // Viés 2: MA9 vs MA21 (curto prazo)
+    // Viés 2: MA9 vs MA21 (curto prazo, barra fechada)
     if(ma9Valid && ma21Valid &&
-       ArraySize(bufferMA9)>1 && ArraySize(bufferMA21)>1) {
-        if(bufferMA9[1] > bufferMA21[1]) {    // MA curta acima = bullish
-            biasBuy  *= 1.15;
-            biasSell *= 0.85;
-        } else if(bufferMA9[1] < bufferMA21[1]) {
-            biasSell *= 1.15;
-            biasBuy  *= 0.85;
-        }
+       ArraySize(bufferMA9) > 1 && ArraySize(bufferMA21) > 1) {
+        if(bufferMA9[1] > bufferMA21[1])      { biasBuy  *= 1.15; biasSell *= 0.85; biasVotes++; }
+        else if(bufferMA9[1] < bufferMA21[1]) { biasSell *= 1.15; biasBuy  *= 0.85; biasVotes--; }
     }
 
     // Viés 3: Regime de mercado
-    if(currentRegime == REGIME_TRENDING_UP)   { biasBuy  *= 1.20; biasSell *= 0.80; }
-    if(currentRegime == REGIME_TRENDING_DOWN) { biasSell *= 1.20; biasBuy  *= 0.80; }
+    if(currentRegime == REGIME_TRENDING_UP)   { biasBuy  *= 1.20; biasSell *= 0.80; biasVotes++; }
+    if(currentRegime == REGIME_TRENDING_DOWN) { biasSell *= 1.20; biasBuy  *= 0.80; biasVotes--; }
 
-    // London AM (07-10h UTC): tende a definir o bias do dia
-    // NY Open (13-16h UTC): tende a continuar ou reverter o bias de London
-    // Asian (00-03h UTC): consolidação, bias fraco
-    if(kz.name == "ASIAN") {
-        biasBuy  *= 0.85;  // asian = menos direcional
-        biasSell *= 0.85;
-    }
+    // Sem nenhum viés apurado, a killzone não tem o que dizer sobre direção.
+    if(biasVotes == 0) return;
 
-    buyScore  = MathMin(biasBuy,  1.0);
-    sellScore = MathMin(biasSell, 1.0);
+    // Sessão asiática é menos direcional
+    if(kz.name == "ASIAN") { biasBuy *= 0.85; biasSell *= 0.85; }
 
-    // Calcular barsInSession para Judas Swing detection
-    int barsInSession = 0;
-    if(kz.name == "LONDON_OPEN") {
-        datetime gmtNow = TimeGMT();
-        MqlDateTime gmtDt; TimeToStruct(gmtNow, gmtDt);
-        gmtDt.hour = 7; gmtDt.min = 0; gmtDt.sec = 0;
-        datetime londonStart = StructToTime(gmtDt);
-        barsInSession = (int)((gmtNow - londonStart) / PeriodSeconds(PERIOD_CURRENT));
-        barsInSession = MathMax(0, MathMin(barsInSession, 36));
-    } else if(kz.name == "NY_LONDON_OVERLAP") {
-        datetime gmtNow = TimeGMT();
-        MqlDateTime gmtDt; TimeToStruct(gmtNow, gmtDt);
-        gmtDt.hour = 13; gmtDt.min = 0; gmtDt.sec = 0;
-        datetime nyStart = StructToTime(gmtDt);
-        barsInSession = (int)((gmtNow - nyStart) / PeriodSeconds(PERIOD_CURRENT));
-        barsInSession = MathMax(0, MathMin(barsInSession, 30));
-    }
+    // [R17] Publica apenas o lado vencedor. Emitir os dois lados fazia a
+    // killzone somar peso em totalBuyScore E em totalSellScore ao mesmo tempo,
+    // o que só diluía a diferença entre eles.
+    if(biasVotes > 0) buyScore  = MathMin(biasBuy,  1.0);
+    else              sellScore = MathMin(biasSell, 1.0);
+
+    // [R34] O cálculo de barsInSession que existia aqui (para "Judas Swing")
+    // era atribuído e descartado sem nunca ser lido. Removido.
 }
 
 PremiumDiscountZone CalculatePremiumDiscount() {
@@ -1990,66 +2016,67 @@ void GetEqualLevelsScore(double &buyScore, double &sellScore) {
 }
 
 void DetectBreakerBlocks() {
-    ArrayFree(breakerBlocks);
-    if(ArraySize(orderBlocks) == 0) return;
+    // [R08] O ArrayFree(breakerBlocks) que existia aqui destruía o estado a
+    // cada candle: barsAge voltava sempre a 1 (a expiração em 30 barras nunca
+    // disparava) e o flag 'tested' era perdido, anulando o
+    // "if(breakerBlocks[i].tested) continue" de GetBreakerBlockScore.
+    // Agora o array PERSISTE: primeiro envelhecemos/expiramos o que já existe,
+    // depois acrescentamos apenas os blocos novos (dedupe pelo time do OB).
 
-    double bid       = SymbolInfoDouble(_Symbol, SYMBOL_BID);
-    double point     = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
-    // FIX v3.2: usar bufferATR[1] (barra fechada) em vez de [0] (live)
-    double atr       = (atrValid && ArraySize(bufferATR)>1) ? bufferATR[1] : point*10;
+    double bid   = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+    double point = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
 
-    for(int i = 0; i < ArraySize(orderBlocks); i++) {
-        bool mitigated = false;
-
-        if(orderBlocks[i].isBullish) {
-            // OB bullish é "quebrado" se price fechou abaixo do low do OB
-            double closedBelow = iClose(_Symbol, PERIOD_CURRENT, 1);
-            if(closedBelow < orderBlocks[i].low) {
-                mitigated = true;
-                // Criar Breaker Block bearish (antigo suporte vira resistência)
-                int s = ArraySize(breakerBlocks);
-                ArrayResize(breakerBlocks, s+1);
-                breakerBlocks[s].time      = orderBlocks[i].time;
-                breakerBlocks[s].high      = orderBlocks[i].high;
-                breakerBlocks[s].low       = orderBlocks[i].low;
-                breakerBlocks[s].isBullish = false; // agora é resistência
-                breakerBlocks[s].barsAge   = 0;
-                breakerBlocks[s].tested    = false;
-            }
-        } else {
-            // OB bearish é "quebrado" se price fechou acima do high do OB
-            double closedAbove = iClose(_Symbol, PERIOD_CURRENT, 1);
-            if(closedAbove > orderBlocks[i].high) {
-                mitigated = true;
-                // Criar Breaker Block bullish (antiga resistência vira suporte)
-                int s = ArraySize(breakerBlocks);
-                ArrayResize(breakerBlocks, s+1);
-                breakerBlocks[s].time      = orderBlocks[i].time;
-                breakerBlocks[s].high      = orderBlocks[i].high;
-                breakerBlocks[s].low       = orderBlocks[i].low;
-                breakerBlocks[s].isBullish = true; // agora é suporte
-                breakerBlocks[s].barsAge   = 0;
-                breakerBlocks[s].tested    = false;
-            }
-        }
-    }
-
-    // Incrementar idade e verificar reteste
+    // ── 1. Envelhecer, marcar reteste e expirar os blocos existentes ──────
     for(int i = ArraySize(breakerBlocks)-1; i >= 0; i--) {
         breakerBlocks[i].barsAge++;
 
-        // Verificar reteste: price entrou na zona do breaker block
-        bool inZone = (bid >= breakerBlocks[i].low &&
-                       bid <= breakerBlocks[i].high);
-        if(inZone) breakerBlocks[i].tested = true;
+        // Reteste: price entrou na zona do breaker block
+        if(bid >= breakerBlocks[i].low && bid <= breakerBlocks[i].high)
+            breakerBlocks[i].tested = true;
 
         // Expirar após 30 barras
         if(breakerBlocks[i].barsAge > 30) {
-            // Remover
             for(int j = i; j < ArraySize(breakerBlocks)-1; j++)
                 breakerBlocks[j] = breakerBlocks[j+1];
             ArrayResize(breakerBlocks, ArraySize(breakerBlocks)-1);
         }
+    }
+
+    if(ArraySize(orderBlocks) == 0) return;
+
+    double closedBar = iClose(_Symbol, PERIOD_CURRENT, 1);
+
+    // ── 2. Detectar OBs recém-quebrados e registrar novos breakers ────────
+    for(int i = 0; i < ArraySize(orderBlocks); i++) {
+        bool broken   = false;
+        bool nowBull  = false;
+
+        if(orderBlocks[i].isBullish) {
+            // OB bullish é "quebrado" se o preço fechou abaixo do low do OB
+            // → antigo suporte vira resistência (breaker bearish)
+            if(closedBar < orderBlocks[i].low) { broken = true; nowBull = false; }
+        } else {
+            // OB bearish é "quebrado" se o preço fechou acima do high do OB
+            // → antiga resistência vira suporte (breaker bullish)
+            if(closedBar > orderBlocks[i].high) { broken = true; nowBull = true; }
+        }
+        if(!broken) continue;
+
+        // Já registramos este breaker num candle anterior?
+        bool exists = false;
+        for(int k = 0; k < ArraySize(breakerBlocks); k++) {
+            if(breakerBlocks[k].time == orderBlocks[i].time) { exists = true; break; }
+        }
+        if(exists) continue;
+
+        int s = ArraySize(breakerBlocks);
+        ArrayResize(breakerBlocks, s+1);
+        breakerBlocks[s].time      = orderBlocks[i].time;
+        breakerBlocks[s].high      = orderBlocks[i].high;
+        breakerBlocks[s].low       = orderBlocks[i].low;
+        breakerBlocks[s].isBullish = nowBull;
+        breakerBlocks[s].barsAge   = 0;
+        breakerBlocks[s].tested    = false;
     }
 }
 
@@ -2167,58 +2194,50 @@ void GetMACDFastScore(double &buyScore, double &sellScore) {
 // Research: o low/high da sessão anterior define o bias diário
 // ============================================================
 void GetSessionBiasScore(double &buyScore, double &sellScore) {
+    // [R17] Antes esta função sempre devolvia 0.6/0.2 ou 0.2/0.6 — jamais 0/0.
+    // Com peso 5 em CalculateIndicatorScores, ela entrava em totalWeight e em
+    // activeIndicators em todos os ciclos, mesmo com o preço colado na abertura
+    // do dia (situação em que não há viés algum). Agora exige um afastamento
+    // mínimo da abertura para votar, e publica só o lado vencedor.
     buyScore  = 0.0;
     sellScore = 0.0;
 
-    // Dados do dia anterior
+    // Dados dos dias anteriores (para o ADR)
     MqlRates daily[];
     ArraySetAsSeries(daily, true);
-    if(CopyRates(_Symbol, PERIOD_D1, 1, 2, daily) < 2) return;
+    if(CopyRates(_Symbol, PERIOD_D1, 1, 5, daily) < 2) return;
 
-    double prevHigh  = daily[0].high;
-    double prevLow   = daily[0].low;
-    double prevClose = daily[0].close;
-    double prevOpen  = daily[0].open;
-
-    // Bias do dia anterior
-    bool prevBullish = (prevClose > prevOpen);
-
-    // ADR (Average Daily Range) dos últimos 5 dias
+    // ADR (Average Daily Range) dos últimos dias disponíveis
+    int    adrBars = ArraySize(daily);
     double adr = 0;
-    for(int i = 0; i < MathMin(5, ArraySize(daily)); i++)
-        adr += daily[i].high - daily[i].low;
-    adr /= MathMin(5, ArraySize(daily));
+    for(int i = 0; i < adrBars; i++) adr += daily[i].high - daily[i].low;
+    adr /= (double)adrBars;
+    if(adr <= 0) return;
 
-    // Preço atual vs pontos-chave do dia
     double bid     = SymbolInfoDouble(_Symbol, SYMBOL_BID);
     double dayOpen = iOpen(_Symbol, PERIOD_D1, 0);
     double dayHigh = iHigh(_Symbol, PERIOD_D1, 0);
     double dayLow  = iLow(_Symbol,  PERIOD_D1, 0);
+    if(dayOpen <= 0) return;
 
-    // Se o dia está bullish (acima do open), favorecer BUY
-    if(bid > dayOpen) {
-        buyScore  = 0.6;
-        sellScore = 0.2;
-    } else {
-        buyScore  = 0.2;
-        sellScore = 0.6;
-    }
+    // Viés só existe com afastamento relevante da abertura (>= 10% do ADR).
+    double distFromOpen = bid - dayOpen;
+    if(MathAbs(distFromOpen) < adr * 0.10) return;
 
-    // Se o preço atual está perto do high do dia (< 10% do ADR),
-    // reduzir score de compra (sobrecomprado intraday)
-    if(adr > 0) {
-        double distFromHigh = dayHigh - bid;
-        double distFromLow  = bid - dayLow;
+    bool   bullishDay = (distFromOpen > 0);
+    double score      = MathMin(0.40 + MathAbs(distFromOpen) / adr, 0.85);
 
-        if(distFromHigh < adr * 0.10) {
-            buyScore  *= 0.4; // perto do topo do dia — não comprar
-            sellScore  = MathMin(sellScore + 0.3, 1.0);
-        }
-        if(distFromLow < adr * 0.10) {
-            sellScore *= 0.4; // perto do fundo do dia — não vender
-            buyScore   = MathMin(buyScore + 0.3, 1.0);
-        }
-    }
+    // Perto do extremo do dia (< 10% do ADR) o movimento está esticado:
+    // reduz o score na direção do extremo em vez de reforçá-lo.
+    double distFromHigh = dayHigh - bid;
+    double distFromLow  = bid - dayLow;
+    if(bullishDay && distFromHigh < adr * 0.10) score *= 0.40;
+    if(!bullishDay && distFromLow  < adr * 0.10) score *= 0.40;
+
+    if(score < 0.15) return;   // resíduo irrelevante: não vota
+
+    if(bullishDay) buyScore  = score;
+    else           sellScore = score;
 }
 
 // ══════════════════════════════════════════════════════════════════
@@ -2615,9 +2634,10 @@ bool IsSellExhausted() {
 //+------------------------------------------------------------------+
 SignalData GenerateWeightedSignal(bool isManageCall = false) {
    SignalData signal;
-   signal.signal       = SIGNAL_NONE;
-   signal.confidence   = 0.0;
-   signal.confluence   = 0;
+   signal.signal         = SIGNAL_NONE;
+   signal.confidence     = 0.0;
+   signal.confidenceBase = 0.0;   // [R03]
+   signal.confluence     = 0;
    signal.reason       = "";
    signal.mlPrediction = 0.5;
    signal.riskReward   = 0.0;
@@ -2719,28 +2739,14 @@ SignalData GenerateWeightedSignal(bool isManageCall = false) {
    // Isso garante que spikes como o de $1.300 visto no gráfico sejam capturados.
    bool bmBypassActive = (InpUseBreakoutMomentum && g_bm.active);
 
-   if(!IsSpreadAcceptable()) {
-      // Se BM ativo, verificar se spread ainda está dentro do limite BM
-      if(bmBypassActive) {
-          long   spreadPts  = SymbolInfoInteger(_Symbol, SYMBOL_SPREAD);
-          double spreadPips = (double)spreadPts / g_pipFactor;
-          double bmSpreadLimit = assetConfig.spreadMax * InpBMSpreadMultiplier;
-          // Para ouro e BTC, permitir spread ainda maior durante explosões confirmadas
-          if(assetConfig.category == CAT_METALS || assetConfig.category == CAT_CRYPTO)
-             bmSpreadLimit *= 1.5;
-          if(spreadPips > bmSpreadLimit) {
-              signal.reason = "SPREAD_ELEVADO_MESMO_BM";
-              if(isManageCall) cachedManageSignal = signal; return signal;
-          }
-          // Spread dentro do limite BM — continuar com entrada
-          if(InpBMPrintLog)
-              Print("BREAKOUT_MOMENTUM: spread elevado mas dentro do limite BM (",
-                    DoubleToString(spreadPips,1), "/",
-                    DoubleToString(bmSpreadLimit,1), " pips) — continuando");
-      } else {
-          signal.reason = "SPREAD_ELEVADO";
-          if(isManageCall) cachedManageSignal = signal; return signal;
-      }
+   // [R14] A verificação de limite do BM (multiplicador + extra de metais/cripto)
+   // mudou para dentro de IsSpreadAcceptable/GetMaxSpreadPips e passou a ser
+   // aplicada também no CheckSpread() do OnTick — que antes barrava a entrada
+   // e retornava antes deste ponto ser alcançado.
+   if(!IsSpreadAcceptable(bmBypassActive)) {
+      signal.reason = bmBypassActive ? "SPREAD_ELEVADO_MESMO_BM" : "SPREAD_ELEVADO";
+      if(isManageCall) cachedManageSignal = signal;
+      return signal;
    }
 
    // ========== 2. INDICADORES TRADICIONAIS ==========
@@ -3032,117 +3038,14 @@ SignalData GenerateWeightedSignal(bool isManageCall = false) {
    bool continuationSell = IsTrendContinuation(SIGNAL_SELL);
    bool bmActive = (InpUseBreakoutMomentum && g_bm.active);
    
-   // ========== 10.1. FILTRO DE SWING ENGINE — NOVO ==========
-   // Validar padrões contra a tendência de timeframe superior
-   if(swingTrend == "UP") {
-      if(signal.signal == SIGNAL_SELL) {
-         signal.confidence *= 0.5;
-         signal.reason += "SWING_ENGINE_CONTRA_TREND_H4;";
-      } else if(signal.signal == SIGNAL_BUY) {
-         signal.confidence *= 1.2;
-         signal.reason += "SWING_ENGINE_A_FAVOR_TREND_H4;";
-      }
-   } else if(swingTrend == "DOWN") {
-      if(signal.signal == SIGNAL_BUY) {
-         signal.confidence *= 0.5;
-         signal.reason += "SWING_ENGINE_CONTRA_TREND_H4;";
-      } else if(signal.signal == SIGNAL_SELL) {
-         signal.confidence *= 1.2;
-         signal.reason += "SWING_ENGINE_A_FAVOR_TREND_H4;";
-      }
-   }
-   
-   // ========== 10.2. FILTRO DE VOLUME PROFILE — NOVO ==========
-   // Validar padrões contra a distribuição de volume em diferentes níveis de preço
-   if(volumePOC > 0) {
-      double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
-      double point = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
-      double atr = (atrValid && ArraySize(bufferATR)>0) ? bufferATR[0] : point*10;
-      double margin = MathMax(point*10, atr*0.5);
-      
-      if(signal.signal == SIGNAL_BUY && bid < volumePOC - margin) {
-         signal.confidence *= 0.5;
-         signal.reason += "VOLUME_PROFILE_CONTRA_POC_H4;";
-      } else if(signal.signal == SIGNAL_SELL && bid > volumePOC + margin) {
-         signal.confidence *= 0.5;
-         signal.reason += "VOLUME_PROFILE_CONTRA_POC_H4;";
-      } else if(signal.signal == SIGNAL_BUY && bid > volumePOC + margin) {
-         signal.confidence *= 1.2;
-         signal.reason += "VOLUME_PROFILE_A_FAVOR_POC_H4;";
-      } else if(signal.signal == SIGNAL_SELL && bid < volumePOC - margin) {
-         signal.confidence *= 1.2;
-         signal.reason += "VOLUME_PROFILE_A_FAVOR_POC_H4;";
-      }
-   }
-   
-   // ========== 10.3. FILTRO DE INTERNET AGENT — NOVO ==========
-   // Validar padrões contra informações relevantes do ativo que está sendo negociado
-   if(ArraySize(marketData) > 0) {
-      double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
-      double point = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
-      double atr = (atrValid && ArraySize(bufferATR)>0) ? bufferATR[0] : point*10;
-      double margin = MathMax(point*10, atr*0.5);
-      
-      if(signal.signal == SIGNAL_BUY && bid < marketData[0].price - margin) {
-         signal.confidence *= 0.5;
-         signal.reason += "INTERNET_AGENT_CONTRA_PRECO_H4;";
-      } else if(signal.signal == SIGNAL_SELL && bid > marketData[0].price + margin) {
-         signal.confidence *= 0.5;
-         signal.reason += "INTERNET_AGENT_CONTRA_PRECO_H4;";
-      } else if(signal.signal == SIGNAL_BUY && bid > marketData[0].price + margin) {
-         signal.confidence *= 1.2;
-         signal.reason += "INTERNET_AGENT_A_FAVOR_PRECO_H4;";
-      } else if(signal.signal == SIGNAL_SELL && bid < marketData[0].price - margin) {
-         signal.confidence *= 1.2;
-         signal.reason += "INTERNET_AGENT_A_FAVOR_PRECO_H4;";
-      }
-   }
-   
-   // ========== 10.4. FILTRO DE FREE DATA AGENT — NOVO ==========
-   // Validar padrões contra informações relevantes do ativo que está sendo negociado
-   if(ArraySize(freeMarketData) > 0) {
-      double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
-      double point = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
-      double atr = (atrValid && ArraySize(bufferATR)>0) ? bufferATR[0] : point*10;
-      double margin = MathMax(point*10, atr*0.5);
-      
-      if(signal.signal == SIGNAL_BUY && bid < freeMarketData[0].price - margin) {
-         signal.confidence *= 0.5;
-         signal.reason += "FREE_DATA_AGENT_CONTRA_PRECO_H4;";
-      } else if(signal.signal == SIGNAL_SELL && bid > freeMarketData[0].price + margin) {
-         signal.confidence *= 0.5;
-         signal.reason += "FREE_DATA_AGENT_CONTRA_PRECO_H4;";
-      } else if(signal.signal == SIGNAL_BUY && bid > freeMarketData[0].price + margin) {
-         signal.confidence *= 1.2;
-         signal.reason += "FREE_DATA_AGENT_A_FAVOR_PRECO_H4;";
-      } else if(signal.signal == SIGNAL_SELL && bid < freeMarketData[0].price - margin) {
-         signal.confidence *= 1.2;
-         signal.reason += "FREE_DATA_AGENT_A_FAVOR_PRECO_H4;";
-      }
-   }
-   
-   // ========== 10.5. FILTRO DE INSTITUTIONAL IDENTIFICATION — NOVO ==========
-   // Validar padrões contra informações relevantes do ativo que está sendo negociado
-   if(ArraySize(institutionalMarketData) > 0) {
-      double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
-      double point = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
-      double atr = (atrValid && ArraySize(bufferATR)>0) ? bufferATR[0] : point*10;
-      double margin = MathMax(point*10, atr*0.5);
-      
-      if(signal.signal == SIGNAL_BUY && bid < institutionalMarketData[0].price - margin) {
-         signal.confidence *= 0.5;
-         signal.reason += "INSTITUTIONAL_IDENTIFICATION_CONTRA_PRECO_H4;";
-      } else if(signal.signal == SIGNAL_SELL && bid > institutionalMarketData[0].price + margin) {
-         signal.confidence *= 0.5;
-         signal.reason += "INSTITUTIONAL_IDENTIFICATION_CONTRA_PRECO_H4;";
-      } else if(signal.signal == SIGNAL_BUY && bid > institutionalMarketData[0].price + margin) {
-         signal.confidence *= 1.2;
-         signal.reason += "INSTITUTIONAL_IDENTIFICATION_A_FAVOR_PRECO_H4;";
-      } else if(signal.signal == SIGNAL_SELL && bid < institutionalMarketData[0].price - margin) {
-         signal.confidence *= 1.2;
-         signal.reason += "INSTITUTIONAL_IDENTIFICATION_A_FAVOR_PRECO_H4;";
-      }
-   }
+   // ========== 10.1 a 10.5 — MOVIDOS PARA A SEÇÃO 12B ==========
+   // [R02] Os cinco filtros (Swing Engine, Volume Profile, Internet Agent,
+   // Free Data Agent, Institutional Identification) estavam AQUI, mas neste
+   // ponto da função signal.signal ainda é SIGNAL_NONE e signal.confidence
+   // ainda é 0.0 — a direção só é decidida na seção 12. Nenhum dos cinco
+   // blocos jamais executava, e mesmo que executasse a seção 12 sobrescrevia
+   // confidence e reason logo em seguida.
+   // Foram reimplementados na seção 12B, depois da decisão.
 
    if(bbValid && rsiValid && ArraySize(bufferBBUpper)>0 && ArraySize(bufferBBLower)>0) {
       double bid    = SymbolInfoDouble(_Symbol, SYMBOL_BID);
@@ -3511,29 +3414,130 @@ SignalData GenerateWeightedSignal(bool isManageCall = false) {
       }
    }
 
+   // [R16] Confluência recalculada. A fórmula anterior era
+   //   MathMax(cr, (int)MathMin(pct*3.0, 95.0))
+   // e com pct >= 20 já devolvia 60, o default de InpMinConfluence — ou seja,
+   // o gate de confluência praticamente nunca barrava nada (e o
+   // effectiveMinConfluence=45 do Breakout Momentum era ainda mais inócuo).
+   // Agora a confluência é o que o nome diz: a fração dos indicadores ATIVOS
+   // que votaram na direção vencedora, combinada com a margem da vitória.
+   //   - votePct   : % de indicadores ativos a favor (0-100)
+   //   - marginPct : dominância do vencedor sobre o perdedor (0-100)
+   // Peso 70/30 favorecendo a concordância entre indicadores.
+   int    winnerVotes = (buyPct > sellPct) ? buySignalsCount : sellSignalsCount;
+   double winnerPct   = MathMax(buyPct, sellPct);
+   double loserPct    = MathMin(buyPct, sellPct);
+   double votePct     = (activeIndicators > 0)
+                        ? (double)winnerVotes / (double)activeIndicators * 100.0 : 0.0;
+   double marginPct   = (winnerPct > 0.0)
+                        ? MathMin((winnerPct - loserPct) / winnerPct * 100.0, 100.0) : 0.0;
+   int    confluenceScore = (int)MathRound(MathMax(0.0,
+                              MathMin(votePct * 0.70 + marginPct * 0.30, 100.0)));
+
    if(buyPct > sellPct+gapThreshold) {
-      signal.signal     = SIGNAL_BUY;
-      signal.confidence = buyPct/100.0;
-      int cr = (activeIndicators>0)?(int)((double)buySignalsCount/(double)activeIndicators*100.0):0;
-      signal.confluence = MathMax(cr,(int)MathMin(buyPct*3.0,95.0));
-      signal.reason     = "DECISAO_COMPRA|BUY%:"+DoubleToString(buyPct,1)+
-                          "|SELL%:"+DoubleToString(sellPct,1)+
-                          "|Conf:"+IntegerToString(signal.confluence)+
-                          (continuationBuy ? "|CONTINUACAO" : "")+";"+reasons;
+      signal.signal         = SIGNAL_BUY;
+      signal.confidence     = buyPct/100.0;
+      signal.confidenceBase = signal.confidence;   // [R03] referência para o qualityRatio
+      signal.confluence     = confluenceScore;
+      // [R15] '+=' em vez de '='. A atribuição direta apagava tudo que havia
+      // sido acumulado antes (MOMENTUM_*, REGIME_VOLATILE_PERMITIDO,
+      // EXAUSTAO_*, DISP_*_PENALIZA_*, OVERSOLD_PENALIDADE...) — justamente o
+      // rastro dos filtros que mais mexem no score.
+      signal.reason        += "DECISAO_COMPRA|BUY%:"+DoubleToString(buyPct,1)+
+                              "|SELL%:"+DoubleToString(sellPct,1)+
+                              "|Conf:"+IntegerToString(signal.confluence)+
+                              (continuationBuy ? "|CONTINUACAO" : "")+";"+reasons;
    } else if(sellPct > buyPct+gapThreshold) {
-      signal.signal     = SIGNAL_SELL;
-      signal.confidence = sellPct/100.0;
-      int cr = (activeIndicators>0)?(int)((double)sellSignalsCount/(double)activeIndicators*100.0):0;
-      signal.confluence = MathMax(cr,(int)MathMin(sellPct*3.0,95.0));
-      signal.reason     = "DECISAO_VENDA|BUY%:"+DoubleToString(buyPct,1)+
-                          "|SELL%:"+DoubleToString(sellPct,1)+
-                          "|Conf:"+IntegerToString(signal.confluence)+
-                          (continuationSell ? "|CONTINUACAO" : "")+";"+reasons;
+      signal.signal         = SIGNAL_SELL;
+      signal.confidence     = sellPct/100.0;
+      signal.confidenceBase = signal.confidence;   // [R03]
+      signal.confluence     = confluenceScore;
+      signal.reason        += "DECISAO_VENDA|BUY%:"+DoubleToString(buyPct,1)+
+                              "|SELL%:"+DoubleToString(sellPct,1)+
+                              "|Conf:"+IntegerToString(signal.confluence)+
+                              (continuationSell ? "|CONTINUACAO" : "")+";"+reasons;
    } else {
-      signal.signal = SIGNAL_NONE;
-      signal.reason = "EMPATE_TECNICO|BUY%:"+DoubleToString(buyPct,1)+
-                      "|SELL%:"+DoubleToString(sellPct,1)+";"+reasons;
+      signal.signal  = SIGNAL_NONE;
+      signal.reason += "EMPATE_TECNICO|BUY%:"+DoubleToString(buyPct,1)+
+                       "|SELL%:"+DoubleToString(sellPct,1)+";"+reasons;
       if(isManageCall) cachedManageSignal = signal; return signal;
+   }
+
+   // ========== 12B. FILTROS CONTEXTUAIS (ex-seções 10.1 a 10.5) ==========
+   // [R02] Reimplementados AQUI, depois de a direção existir. Na v3.2.2
+   // moravam antes da decisão e nunca executavam.
+   // Consolidados num único bloco: todos comparam o preço atual contra uma
+   // referência de timeframe superior e usam a mesma margem.
+   //
+   // Os multiplicadores foram calibrados junto com InpConfidenceDecayFloor
+   // (0.55): a favor 1.15, contra 0.75. Assim UMA referência contrária degrada
+   // mas não mata o sinal (0.75), DUAS ainda passam raspando (0.56) e TRÊS o
+   // rejeitam (0.42) via gate da seção 18. Os 0.5/1.2 originais, somados ao
+   // gate, fariam qualquer discordância isolada vetar a entrada.
+   {
+      double bidCtx   = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+      double pointCtx = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
+      double atrCtx   = (atrValid && ArraySize(bufferATR)>0 && bufferATR[0]>0)
+                        ? bufferATR[0] : pointCtx*10;
+      double marginCtx = MathMax(pointCtx*10, atrCtx*0.5);
+      bool   isBuy     = (signal.signal == SIGNAL_BUY);
+
+      // --- 12B.1 Swing Engine (tendência H4) ---
+      if(swingTrend == "UP" || swingTrend == "DOWN") {
+         bool aFavor = (swingTrend == "UP" && isBuy) || (swingTrend == "DOWN" && !isBuy);
+         if(aFavor) {
+            signal.confidence *= 1.15;
+            signal.reason     += "SWING_ENGINE_A_FAVOR_TREND_H4;";
+         } else {
+            signal.confidence *= 0.75;
+            signal.reason     += "SWING_ENGINE_CONTRA_TREND_H4;";
+         }
+      }
+
+      // --- 12B.2 a 12B.5: referências de preço (POC e agentes externos) ---
+      // Mesmo tratamento para as quatro fontes; só muda o rótulo.
+      double refPrices[4];
+      string refPrefix[4];
+      string refSuffix[4];
+      bool   refValid[4];
+
+      refPrices[0] = volumePOC;
+      refPrefix[0] = "VOLUME_PROFILE_";
+      refSuffix[0] = "_POC_H4;";
+      refValid[0]  = (volumePOC > 0);
+
+      refPrices[1] = (ArraySize(marketData) > 0) ? marketData[0].price : 0.0;
+      refPrefix[1] = "INTERNET_AGENT_";
+      refSuffix[1] = "_PRECO_H4;";
+      refValid[1]  = (ArraySize(marketData) > 0 && marketData[0].price > 0);
+
+      refPrices[2] = (ArraySize(freeMarketData) > 0) ? freeMarketData[0].price : 0.0;
+      refPrefix[2] = "FREE_DATA_AGENT_";
+      refSuffix[2] = "_PRECO_H4;";
+      refValid[2]  = (ArraySize(freeMarketData) > 0 && freeMarketData[0].price > 0);
+
+      refPrices[3] = (ArraySize(institutionalMarketData) > 0)
+                     ? institutionalMarketData[0].price : 0.0;
+      refPrefix[3] = "INSTITUTIONAL_IDENTIFICATION_";
+      refSuffix[3] = "_PRECO_H4;";
+      refValid[3]  = (ArraySize(institutionalMarketData) > 0 &&
+                      institutionalMarketData[0].price > 0);
+
+      for(int r = 0; r < 4; r++) {
+         if(!refValid[r]) continue;
+         bool above = (bidCtx > refPrices[r] + marginCtx);
+         bool below = (bidCtx < refPrices[r] - marginCtx);
+         if(!above && !below) continue;   // dentro da margem = neutro
+
+         bool aFavor = (isBuy && above) || (!isBuy && below);
+         if(aFavor) {
+            signal.confidence *= 1.15;
+            signal.reason     += refPrefix[r] + "A_FAVOR" + refSuffix[r];
+         } else {
+            signal.confidence *= 0.75;
+            signal.reason     += refPrefix[r] + "CONTRA" + refSuffix[r];
+         }
+      }
    }
 
    // ========== FIREWALL DE EXAUSTÃO — versão atualizada ==========
@@ -4562,6 +4566,37 @@ SignalData GenerateWeightedSignal(bool isManageCall = false) {
       }
    }
 
+   // ========== 18. GATE DE QUALIDADE DA CONFIANÇA ==========
+   // [R03] Até a v3.2.2 signal.confidence não controlava absolutamente nada:
+   // era buyPct/100 (na prática 0.15-0.45) e o único ponto que o LIA era
+   // CalculateRiskParameters, com "if(confidence > 0.8)" — um limiar que nunca
+   // era alcançado. Consequência: todos os ajustes de confiança do EA
+   // (boost VWAP+MACD 1.20, ST+MTF 1.10, penalidades 0.92/0.90/0.85/0.80/
+   // 0.75/0.70/0.50) eram aritmética descartada.
+   //
+   // Agora a razão confidence/confidenceBase mede quanto os boosts e as
+   // penalidades acumuladas moveram a qualidade do setup, numa escala
+   // independente do valor absoluto de buyPct. Abaixo do piso, o sinal é
+   // descartado: duas penalidades moderadas ainda passam (0.80*0.75=0.60),
+   // três não (0.80*0.75*0.70=0.42).
+   if(signal.signal != SIGNAL_NONE &&
+      InpConfidenceDecayFloor > 0.0 && signal.confidenceBase > 0.0) {
+
+      double qualityRatio = signal.confidence / signal.confidenceBase;
+
+      if(qualityRatio < InpConfidenceDecayFloor) {
+         signal.signal  = SIGNAL_NONE;
+         signal.reason += StringFormat("CONFIANCA_DEGRADADA(%.2f<%.2f);",
+                                       qualityRatio, InpConfidenceDecayFloor);
+         if(debugEhPermitido)
+            Print("GATE_CONFIANCA: sinal descartado | ratio=",
+                  DoubleToString(qualityRatio,2),
+                  " < piso=", DoubleToString(InpConfidenceDecayFloor,2));
+      } else {
+         signal.reason += StringFormat("QUALIDADE(%.2f);", qualityRatio);
+      }
+   }
+
    if(isManageCall) cachedManageSignal=signal;
    return signal;
 }
@@ -4900,46 +4935,59 @@ bool IsRegimeFavorableForTrading(ENUM_MARKET_REGIME regime) {
 //+------------------------------------------------------------------+
 //|                                                                  |
 //+------------------------------------------------------------------+
-bool IsSpreadAcceptable() {
-// 1. Pega spread EM PONTOS (não pips)
+// [R25] Conversão de pips UNIFICADA em g_pipFactor (calculado no OnInit a
+// partir de SYMBOL_DIGITS). Antes IsSpreadAcceptable() derivava pips de
+// SYMBOL_DIGITS por conta própria enquanto CheckSpread() usava g_pipFactor;
+// para dígitos fora de {2,3,4,5} as duas divergiam (÷10 contra ÷1) e o mesmo
+// spread era aceito ou rejeitado dependendo de qual função fosse consultada.
+double GetSpreadPips() {
     long spreadPoints = SymbolInfoInteger(_Symbol, SYMBOL_SPREAD);
+    if(spreadPoints <= 0) return 0.0;   // spread indisponível → não bloqueia
+    return (double)spreadPoints / (double)MathMax(g_pipFactor, 1);
+}
 
-// 2. VERIFICAÇÃO DE SEGURANÇA (novo)
+// [R14] Limite efetivo de spread. Com allowBreakoutMomentum=true aplica o
+// multiplicador do BM (e o extra de 1.5x para metais/cripto). Na v3.2.2 essa
+// regra vivia dentro de GenerateWeightedSignal e era inalcançável, porque o
+// OnTick já havia retornado no CheckSpread() padrão.
+double GetMaxSpreadPips(bool allowBreakoutMomentum) {
+    double limit = assetConfig.spreadMax;
+    if(allowBreakoutMomentum) {
+        limit *= InpBMSpreadMultiplier;
+        if(assetConfig.category == CAT_METALS || assetConfig.category == CAT_CRYPTO)
+            limit *= 1.5;
+    }
+    return limit;
+}
+
+bool IsSpreadAcceptable(bool allowBreakoutMomentum) {
+    long spreadPoints = SymbolInfoInteger(_Symbol, SYMBOL_SPREAD);
     if(spreadPoints <= 0) {
-        Print("AVISO: Spread inválido ou zero. Assumindo aceitável para continuar.");
-        return true; // Permite que outras validações prossigam
+        // Spread indisponível (símbolo sem cotação no momento): não é motivo
+        // para bloquear, as demais validações seguem.
+        static datetime lastZeroLog = 0;
+        if(debugEhPermitido && TimeCurrent() - lastZeroLog > 300) {
+            lastZeroLog = TimeCurrent();
+            Print("AVISO: Spread inválido ou zero. Assumindo aceitável para continuar.");
+        }
+        return true;
     }
 
-// 3. CONVERSÃO UNIVERSAL CORRETA para todos os ativos
-    int digits = (int)SymbolInfoInteger(_Symbol, SYMBOL_DIGITS);
-    double spreadPips;
+    double spreadPips = GetSpreadPips();
+    double maxPips    = GetMaxSpreadPips(allowBreakoutMomentum);
 
-// ✅ LÓGICA CORRETA E TESTADA:
-    if(digits == 5 || digits == 3) {
-        // Forex normal (5 dígitos: EURUSD) ou JPY (3 dígitos)
-        spreadPips = (double)spreadPoints / 10.0;
-    } else if(digits == 2 || digits == 4) {
-        // Forex antigo (4 dígitos) ou índices (2 dígitos)
-        spreadPips = (double)spreadPoints / 1.0;
-    } else {
-        // Fallback seguro para qualquer outro
-        spreadPips = (double)spreadPoints / 10.0;
-        Print("AVISO: Dígitos (", digits, ") não padrão. Usando divisão por 10.");
-    }
-
-// 4. DEBUG DETALHADO (mantém para verificação)
     static uint lastLog = 0;
     if(GetTickCount() - lastLog > 5000) { // Log a cada 5 segundos
-        if(debugEhPermitido) Print("SPREAD VERIFICADO: ", _Symbol,
-                                       " | Pontos=", spreadPoints,
-                                       " | Dígitos=", digits,
-                                       " | Pips=", spreadPips,
-                                       " | Limite=", assetConfig.spreadMax, " pips");
         lastLog = GetTickCount();
+        if(debugEhPermitido) Print("SPREAD VERIFICADO: ", _Symbol,
+                                   " | Pontos=", spreadPoints,
+                                   " | pipFactor=", g_pipFactor,
+                                   " | Pips=", DoubleToString(spreadPips, 1),
+                                   " | Limite=", DoubleToString(maxPips, 1), " pips",
+                                   allowBreakoutMomentum ? " [BM]" : "");
     }
 
-// 5. Aplica o limite POR CATEGORIA (já configurado corretamente)
-    return spreadPips <= assetConfig.spreadMax;
+    return spreadPips <= maxPips;
 }
 
 //+------------------------------------------------------------------+
@@ -5067,18 +5115,40 @@ bool DetectH4LiquiditySweep(bool &isBullish, double &sweepLevel, double &targetL
 int DetectHarmonicPattern() {
     if(ArraySize(swingPoints) < 5) return 0;
 
-    int total = ArraySize(swingPoints);
-    double X = swingPoints[total-5].price;
-    double A = swingPoints[total-4].price;
-    double B = swingPoints[total-3].price;
-    double C = swingPoints[total-2].price;
-    double D = swingPoints[total-1].price;
+    // [R07] Ordem cronológica corrigida. DetectSwingPoints preenche o array do
+    // candle mais RECENTE para o mais antigo, logo swingPoints[0] é o swing
+    // mais novo e swingPoints[total-1] o mais velho. O código anterior fazia
+    // X = swingPoints[total-5] ... D = swingPoints[total-1], ou seja, lia o
+    // padrão de trás para frente: o ponto D (o mais recente por definição)
+    // era o swing MAIS ANTIGO de todos. Nenhum Gartley/Bat/Butterfly/Crab
+    // legítimo podia ser reconhecido, e os que passavam eram falsos.
+    // Correto: X é o mais antigo dos 5 (índice 4) e D o mais recente (índice 0).
+    //
+    // Também coletamos apenas swings ALTERNADOS (topo/fundo/topo/...), porque
+    // DetectSwingPoints pode emitir dois topos seguidos e o teste de
+    // alternância abaixo descartaria o padrão sem necessidade.
+    SwingPoint alt[];
+    ArrayResize(alt, 0);
+    for(int i = 0; i < ArraySize(swingPoints) && ArraySize(alt) < 5; i++) {
+        int n = ArraySize(alt);
+        if(n == 0 || swingPoints[i].isHigh != alt[n-1].isHigh) {
+            ArrayResize(alt, n + 1);
+            alt[n] = swingPoints[i];
+        }
+    }
+    if(ArraySize(alt) < 5) return 0;
 
-    bool isHighX = swingPoints[total-5].isHigh;
-    bool isHighA = swingPoints[total-4].isHigh;
-    bool isHighB = swingPoints[total-3].isHigh;
-    bool isHighC = swingPoints[total-2].isHigh;
-    bool isHighD = swingPoints[total-1].isHigh;
+    double X = alt[4].price;   // mais antigo
+    double A = alt[3].price;
+    double B = alt[2].price;
+    double C = alt[1].price;
+    double D = alt[0].price;   // mais recente
+
+    bool isHighX = alt[4].isHigh;
+    bool isHighA = alt[3].isHigh;
+    bool isHighB = alt[2].isHigh;
+    bool isHighC = alt[1].isHigh;
+    bool isHighD = alt[0].isHigh;
 
     bool isBullish = (!isHighX && isHighA && !isHighB && isHighC && !isHighD);
     bool isBearish = ( isHighX && !isHighA && isHighB && !isHighC && isHighD);
@@ -5376,9 +5446,18 @@ bool CheckBullishDivergence() {
         }
     }
 
+    // [R05] Comparações corrigidas. O laço acima varre do candle mais recente
+    // para o mais antigo, então idx1/priceLow1 é o fundo RECENTE e
+    // idx2/priceLow2 o fundo ANTERIOR.
+    // Divergência bullish regular = preço faz fundo MAIS BAIXO enquanto o RSI
+    // faz fundo MAIS ALTO. O código anterior testava exatamente o inverso
+    // (priceLow2 < priceLow1 && rsiLow2 > rsiLow1), que é divergência OCULTA —
+    // sinal de continuação, não de reversão. Como esta flag multiplica o
+    // buyPct por 1.5 e desarma vários bloqueios de exaustão, o efeito era
+    // liberar entradas justamente na direção errada.
     if(idx1 > 0 && idx2 > 0       &&
-       priceLow2 < priceLow1      &&
-       rsiLow2   > rsiLow1        &&
+       priceLow1 < priceLow2      &&   // fundo recente mais baixo
+       rsiLow1   > rsiLow2        &&   // RSI recente mais alto
        rsiLow1   < 45             &&
        rsiLow2   < 45             &&
        ArraySize(bufferRSI) > 1   &&
@@ -5418,9 +5497,12 @@ bool CheckBearishDivergence() {
         }
     }
 
+    // [R05] Simétrico ao bullish: idx1/priceHigh1 é o topo RECENTE.
+    // Divergência bearish regular = preço faz topo MAIS ALTO enquanto o RSI
+    // faz topo MAIS BAIXO.
     if(idx1 > 0 && idx2 > 0        &&
-       priceHigh2 > priceHigh1      &&
-       rsiHigh2   < rsiHigh1        &&
+       priceHigh1 > priceHigh2      &&   // topo recente mais alto
+       rsiHigh1   < rsiHigh2        &&   // RSI recente mais baixo
        rsiHigh1   > 55              &&
        rsiHigh2   > 55              &&
        ArraySize(bufferRSI) > 1     &&
@@ -5841,27 +5923,6 @@ bool CheckMTFConfirmation(bool buySignal, bool sellSignal) {
 
     return camada3Aprovado;
 }
-
-//+------------------------------------------------------------------+
-//|                                                                  |
-//+------------------------------------------------------------------+
-double CalculateEnhancedConfidence(double signalPct, int primarySignals, int oppositeSignals, int totalSignals) {
-    if(totalSignals == 0) return 0.0;
-
-    double baseConfidence = signalPct / 100.0;
-    double agreementFactor = (double)primarySignals / (double)totalSignals;
-    double strengthFactor = MathMin(signalPct / 70.0, 1.0);
-    double divergenceFactor = 1.0 - ((double)oppositeSignals / (double)totalSignals);
-
-    double enhancedConfidence =
-        baseConfidence * 0.3 +
-        agreementFactor * 0.25 +
-        strengthFactor * 0.25 +
-        divergenceFactor * 0.2;
-
-    return MathMin(enhancedConfidence, 1.0);
-}
-
 //+------------------------------------------------------------------+
 //|                                                                  |
 //+------------------------------------------------------------------+
@@ -5881,7 +5942,17 @@ void CalculateRiskParameters(SignalData &signal) {
 
     double volPercentile = CalculateVolatilityPercentile();
     if(volPercentile < 0.2) { slMult *= 1.3; tpMult *= 1.3; }
-    if(signal.confidence > 0.8) slMult *= 0.9;
+
+    // [R03] Antes: "if(signal.confidence > 0.8) slMult *= 0.9;" — inalcançável,
+    // porque confidence = buyPct/100 raramente passa de 0.45. Agora usamos a
+    // RAZÃO de qualidade (confidence sobre a confiança no momento da decisão):
+    // quando os confirmadores empurraram o setup para cima (>1.05), apertamos
+    // o SL; quando o degradaram (<0.85), damos mais espaço.
+    if(signal.confidenceBase > 0.0) {
+        double qualityRatio = signal.confidence / signal.confidenceBase;
+        if(qualityRatio > 1.05)      slMult *= 0.90;   // setup reforçado
+        else if(qualityRatio < 0.85) slMult *= 1.15;   // setup enfraquecido
+    }
 
     double slATR = MathMax(atr * slMult / point, (double)assetConfig.slMin);
     double slTP  = MathMax(atr * tpMult / point, (double)assetConfig.tpMin);
@@ -5944,167 +6015,6 @@ void CalculateRiskParameters(SignalData &signal) {
         signal.riskReward  = InpMinRiskReward;
     }
 }
-
-//+------------------------------------------------------------------+
-//| FUNÇÕES DE DIVERGÊNCIA DI+/- - IMPLEMENTAÇÕES BÁSICAS           |
-//+------------------------------------------------------------------+
-
-//+------------------------------------------------------------------+
-//|                                                                  |
-//+------------------------------------------------------------------+
-bool CheckDIPlusDIMinusDivergence(double &diPlusBuffer[], double &diMinusBuffer[], double &priceBuffer[], int &divergenceType) {
-    divergenceType = 0;
-
-    if(ArraySize(diPlusBuffer) < 10 || ArraySize(diMinusBuffer) < 10 || ArraySize(priceBuffer) < 10)
-        return false;
-
-// Implementação simplificada
-    divergenceType = DetectDIDivergencePattern(diPlusBuffer, diMinusBuffer, priceBuffer);
-
-    return (divergenceType != 0);
-}
-
-//+------------------------------------------------------------------+
-//|                                                                  |
-//+------------------------------------------------------------------+
-int DetectDIDivergencePattern(double &diPlusBuffer[], double &diMinusBuffer[],
-                               double &priceBuffer[]) {
-    // CORRIGIDO: variável 'lookback' removida — era declarada mas nunca utilizada
-    if(diPlusBuffer[0] > diMinusBuffer[0] && diPlusBuffer[1] <= diMinusBuffer[1]) {
-        double diPlusMomentum  = diPlusBuffer[0]  - diPlusBuffer[2];
-        double diMinusMomentum = diMinusBuffer[0] - diMinusBuffer[2];
-        if(diPlusMomentum > diMinusMomentum * 2)
-            return 5; // Strong DI+ Crossover
-    }
-
-    if(diMinusBuffer[0] > diPlusBuffer[0] && diMinusBuffer[1] <= diPlusBuffer[1]) {
-        double diMinusMomentum = diMinusBuffer[0] - diMinusBuffer[2];
-        double diPlusMomentum  = diPlusBuffer[0]  - diPlusBuffer[2];
-        if(diMinusMomentum > diPlusMomentum * 2)
-            return 6; // Strong DI- Crossover
-    }
-
-    return 0;
-}
-
-//+------------------------------------------------------------------+
-//|                                                                  |
-//+------------------------------------------------------------------+
-double CalculateDIDivergenceStrength(double &diPlusBuffer[], double &diMinusBuffer[], double &priceBuffer[], int patternType) {
-    double strength = 0.0;
-
-    if(patternType == 0) return 0.0;
-
-    double diPlusCurrent = diPlusBuffer[0];
-    double diMinusCurrent = diMinusBuffer[0];
-
-    if(diMinusCurrent > 0) {
-        double diRatio = (diPlusCurrent - diMinusCurrent) / diMinusCurrent;
-
-        if(MathAbs(diRatio) > 0.3)
-            strength += 0.4;
-        else if(MathAbs(diRatio) > 0.2)
-            strength += 0.3;
-        else if(MathAbs(diRatio) > 0.1)
-            strength += 0.2;
-    }
-
-    if(adxValid && ArraySize(bufferADX) > 0) {
-        double adxValue = bufferADX[0];
-
-        if(adxValue > 40)
-            strength += 0.4;
-        else if(adxValue > 30)
-            strength += 0.3;
-        else if(adxValue > 20)
-            strength += 0.2;
-    }
-
-    return MathMin(strength, 1.0);
-}
-
-//+------------------------------------------------------------------+
-//| Analisa confluência de divergência DI+ e DI-                    |
-//+------------------------------------------------------------------+
-void AnalyzeDIDivergenceConfluence(double &diPlusBuffer[], double &diMinusBuffer[],
-                                   double &priceBuffer[],
-                                   double &outBullishStrength, double &outBearishStrength,
-                                   string &outDivergenceReasons) {
-    outBullishStrength   = 0.0;
-    outBearishStrength   = 0.0;
-    outDivergenceReasons = "";
-
-    int size = ArraySize(diPlusBuffer);
-    if(!adxValid || size < 10 ||
-       ArraySize(diMinusBuffer) < 10 ||
-       ArraySize(priceBuffer)   < 10)
-        return;
-
-    double diPlusHigh1  = 0, diPlusHigh2  = 0;
-    double diMinusHigh1 = 0, diMinusHigh2 = 0;
-    double diPlusLow1   = 0, diPlusLow2   = 0;
-    double diMinusLow1  = 0, diMinusLow2  = 0;
-    double priceHigh1   = 0, priceHigh2   = 0;
-    double priceLow1    = 0, priceLow2    = 0;
-    int    idxHigh1 = -1,    idxHigh2 = -1;
-    int    idxLow1  = -1,    idxLow2  = -1;
-
-    // CORRIGIDO: limite seguro = min(15, ArraySize-2) para garantir acesso a [i+1]
-    int safeLimit = MathMin(15, ArraySize(priceBuffer) - 2);
-
-    // Identifica topos no preço
-    for(int i = 5; i < safeLimit; i++) {
-        if(priceBuffer[i] > priceBuffer[i-1] && priceBuffer[i] > priceBuffer[i+1]) {
-            if(idxHigh1 == -1) {
-                idxHigh1    = i;
-                priceHigh1  = priceBuffer[i];
-                diPlusHigh1 = diPlusBuffer[i];
-                diMinusHigh1= diMinusBuffer[i];
-            } else if(i > idxHigh1 + 3) {
-                idxHigh2    = i;
-                priceHigh2  = priceBuffer[i];
-                diPlusHigh2 = diPlusBuffer[i];
-                diMinusHigh2= diMinusBuffer[i];
-                break;
-            }
-        }
-    }
-
-    // Identifica fundos no preço
-    for(int i = 5; i < safeLimit; i++) {
-        if(priceBuffer[i] < priceBuffer[i-1] && priceBuffer[i] < priceBuffer[i+1]) {
-            if(idxLow1 == -1) {
-                idxLow1    = i;
-                priceLow1  = priceBuffer[i];
-                diPlusLow1 = diPlusBuffer[i];
-                diMinusLow1= diMinusBuffer[i];
-            } else if(i > idxLow1 + 3) {
-                idxLow2    = i;
-                priceLow2  = priceBuffer[i];
-                diPlusLow2 = diPlusBuffer[i];
-                diMinusLow2= diMinusBuffer[i];
-                break;
-            }
-        }
-    }
-
-    // Divergência de alta: preço faz fundo mais baixo, DI+ faz fundo mais alto
-    if(idxLow1 > 0 && idxLow2 > 0 &&
-       priceLow2  < priceLow1      &&
-       diPlusLow2 > diPlusLow1) {
-        outBullishStrength    = MathMin((diPlusLow2 - diPlusLow1) / 20.0, 1.0);
-        outDivergenceReasons += "DI+_BULL_DIVERGENCE;";
-    }
-
-    // Divergência de baixa: preço faz topo mais alto, DI- faz topo mais alto
-    if(idxHigh1 > 0 && idxHigh2 > 0 &&
-       priceHigh2   > priceHigh1     &&
-       diMinusHigh2 > diMinusHigh1) {
-        outBearishStrength    = MathMin((diMinusHigh2 - diMinusHigh1) / 20.0, 1.0);
-        outDivergenceReasons += "DI-_BEAR_DIVERGENCE;";
-    }
-}
-
 //+------------------------------------------------------------------+
 //| NORMALIZAR LOTE                                                   |
 //+------------------------------------------------------------------+
@@ -6304,19 +6214,6 @@ bool IsIndicatorDataReady(int indicatorIndex) {
         return false;
     }
 }
-
-//+------------------------------------------------------------------+
-//| VERIFICAR TODOS OS INDICADORES CRITICAMENTE                      |
-//+------------------------------------------------------------------+
-void CheckAllIndicatorsCritical() {
-    if(!rsiValid || !macdValid || !adxValid || !stochValid ||
-            !cciValid || !bbValid || !atrValid || !williamsValid ||
-            !ma9Valid || !ma21Valid || !ma50Valid || !ma200Valid) {
-        indicatorsCriticalFailure = true;
-        PrintDebug("ERRO CRÍTICO: Um ou mais indicadores falharam!");
-    }
-}
-
 //+------------------------------------------------------------------+
 //| CONFIGURAR MODO DE OPERAÇÃO                                      |
 //+------------------------------------------------------------------+
@@ -6421,13 +6318,28 @@ int OnInit() {
     if(debugEhPermitido) Print("Timeframe para detecção de FVG: ", EnumToString(g_fvgTimeframe));
 
 // -----------------------------------------------------------------
-// 4. AJUSTE DE PARÂMETROS POR ATIVO
+// 4. MODO DE OPERAÇÃO + AJUSTE DE PARÂMETROS POR ATIVO
 // -----------------------------------------------------------------
+// [R10] Ordem corrigida. Antes: AdjustParametersForAsset() →
+// InitializeIndicators() (criava os handles com os períodos do ativo) →
+// ConfigureOperationMode() (reescrevia RSIPeriodAdjusted/ATRPeriodAdjusted/BB*
+// SEM recriar handle nenhum). A partir daí as variáveis *Adjusted e os handles
+// reais divergiam permanentemente. Agora o modo é aplicado primeiro, a
+// calibração por ativo tem a última palavra, e só então os handles são criados.
     ATRPeriodAdjusted   = InpATRPeriod;
     RSIPeriodAdjusted   = InpRSIPeriod;
     BBPeriodAdjusted    = InpBBPeriod;
     BBDeviationAdjusted = InpBBDeviation;
-    AdjustParametersForAsset();
+
+    currentMode = InpOperationMode;
+    ConfigureOperationMode();    // aplica o perfil scalping/daytrade/swing
+    AdjustParametersForAsset();  // calibração por ativo prevalece sobre o modo
+
+    // Linha de base efetiva para AdaptStrategyToRegime
+    g_baseATRPeriod   = ATRPeriodAdjusted;
+    g_baseRSIPeriod   = RSIPeriodAdjusted;
+    g_baseBBPeriod    = BBPeriodAdjusted;
+    g_baseBBDeviation = BBDeviationAdjusted;
 
 // -----------------------------------------------------------------
 // 5. INICIALIZAÇÃO DOS INDICADORES PRINCIPAIS
@@ -6491,11 +6403,13 @@ int OnInit() {
     ArrayResize(g_processedDealTickets, 0);
     ArrayResize(g_completedPositionIds, 0);
     ResetDailyStats();
-    stats.currentLot = NormalizeLot(assetConfig.lotDefault);
+    stats.currentLot  = NormalizeLot(assetConfig.lotDefault);
     stats.peakBalance = accountInfo.Balance();
+    stats.maxDrawdown = 0.0;
 
-    currentMode = InpOperationMode;
-    ConfigureOperationMode();
+    // [R10] ConfigureOperationMode() foi movido para o passo 4 (antes da
+    // criação dos handles). Chamá-lo aqui reescrevia os períodos depois de os
+    // indicadores já terem sido instanciados.
 
     ArrayResize(stats.tradeHistory, 0);
     ArrayResize(mlHistory, 0);
@@ -6625,26 +6539,12 @@ int OnInit() {
 // -----------------------------------------------------------------
     CreateDashboard();
 
-// --- Inicialização do Depth of Market (agora resiliente) ---
-    if(InpUseDOM) {
-        int bookDepth = (int)SymbolInfoInteger(_Symbol, SYMBOL_TICKS_BOOKDEPTH);
-        if(bookDepth > 0) {
-            if(MarketBookAdd(_Symbol)) {
-                if(debugEhPermitido) Print("✅ DOM: Book adicionado com sucesso para ", _Symbol);
-                g_useDOM = true;
-            } else {
-                if(debugEhPermitido) Print("❌ DOM: MarketBookAdd falhou com erro: ", GetLastError(), ". DOM será desativado.");
-                g_useDOM = false;
-            }
-        } else {
-            PrintDebug("ℹ️ DOM: SYMBOL_TICKS_BOOKDEPTH = 0. Este símbolo não oferece book programático. DOM desativado.");
-            g_useDOM = false;
-        }
-    } else {
-        g_useDOM = false;
-        PrintDebug("DOM: Desativado pelo usuário.");
-    }
-    
+// --- Inicialização do Depth of Market ---
+// [R21] InitializeDOM() existia mas nunca era chamada: o OnInit duplicava a
+// mesma lógica inline. Duas cópias da mesma regra é como elas divergem com o
+// tempo — agora há uma só, e a função morta virou a implementação de verdade.
+    InitializeDOM();
+
     return INIT_SUCCEEDED;
 }
 
@@ -6665,10 +6565,9 @@ void OnDeinit(const int reason) {
     // ReleaseIndicators() já faz tudo corretamente e define cada
     // handle como INVALID_HANDLE após o release — sem double free.
 
-    if(g_useDOM) {
-        MarketBookRelease(_Symbol);
-        if(debugEhPermitido) Print("DOM: Assinatura cancelada para ", _Symbol);
-    }
+    // [R21] Mesma consolidação do OnInit: ReleaseDOM() já fazia exatamente isto
+    // e nunca era chamada.
+    ReleaseDOM();
 
     if(InpUseML) {
         SaveMLModel();
@@ -7021,24 +6920,6 @@ ENUM_MARKET_STRUCTURE GetMarketStructure() {
     // → RANGING (aguardar confirmação completa)
     return STRUCTURE_RANGING;
 }
-
-//+------------------------------------------------------------------+
-//| Verifica se houve Break of Structure (BOS) na direção dada      |
-//+------------------------------------------------------------------+
-bool CheckBOS(bool bullish) {
-    // CORRIGIDO: usar barra 1 (fechada) em vez de barra 0 (em formação)
-    // BOS deve ser confirmado por fechamento além do swing point,
-    // não apenas por toque intrabar que pode ser revertido
-    double price = bullish ? iHigh(_Symbol, PERIOD_CURRENT, 1) :
-                             iLow(_Symbol,  PERIOD_CURRENT, 1);
-
-    for(int i = 0; i < ArraySize(swingPoints); i++) {
-        if( bullish && swingPoints[i].isHigh  && price > swingPoints[i].price) return true;
-        if(!bullish && !swingPoints[i].isHigh && price < swingPoints[i].price) return true;
-    }
-    return false;
-}
-
 //+------------------------------------------------------------------+
 //| Adiciona um order block a partir de um FVG                      |
 //+------------------------------------------------------------------+
@@ -7092,50 +6973,6 @@ void AddOrderBlockFromBOS(int index) {
         AddOrderBlockFromFVG(rates[0].time, rates[0].low, rates[0].high, isBullish);
     }
 }
-
-//+------------------------------------------------------------------+
-//| Verifica se houve liquidity grab no candle atual                |
-//+------------------------------------------------------------------+
-bool CheckLiquidityGrab(bool bullish) {
-    if(ArraySize(swingPoints) == 0) return false;
-
-    double currentHigh  = iHigh(_Symbol,  PERIOD_CURRENT, 0);
-    double currentLow   = iLow(_Symbol,   PERIOD_CURRENT, 0);
-    double currentClose = iClose(_Symbol, PERIOD_CURRENT, 0);
-    double currentOpen  = iOpen(_Symbol,  PERIOD_CURRENT, 0);
-
-    double atr = 1.0;
-    if(atrValid && ArraySize(bufferATR) > 0 && bufferATR[0] > 0)
-        atr = bufferATR[0];
-
-    // [CORRIGIDO] Exige que a reversão seja de pelo menos 0.1 ATR
-    // para evitar falsas detecções em movimentos mínimos
-    double minReversal = atr * 0.1;
-
-    if(bullish) {
-        for(int i = 0; i < ArraySize(swingPoints); i++) {
-            if(swingPoints[i].isHigh) continue;
-            double support = swingPoints[i].price;
-            if(currentLow < support                    && // wick abaixo do suporte
-               currentClose > support                  && // fechou acima
-               currentClose > currentOpen              && // candle bullish
-               (currentClose - support) >= minReversal)   // reversão significativa
-                return true;
-        }
-    } else {
-        for(int i = 0; i < ArraySize(swingPoints); i++) {
-            if(!swingPoints[i].isHigh) continue;
-            double resistance = swingPoints[i].price;
-            if(currentHigh > resistance                  && // wick acima da resistência
-               currentClose < resistance                 && // fechou abaixo
-               currentClose < currentOpen                && // candle bearish
-               (resistance - currentClose) >= minReversal)  // reversão significativa
-                return true;
-        }
-    }
-    return false;
-}
-
 //+------------------------------------------------------------------+
 //| Remove order blocks com idade superior ao limite                |
 //+------------------------------------------------------------------+
@@ -7268,36 +7105,6 @@ void UpdateFVGStates() {
         UpdateFVGVisual(fvgZones[i]);
     }
 }
-
-//+------------------------------------------------------------------+
-//| VERIFICAR INVERSÃO (IFVG) [citation:4]                          |
-//+------------------------------------------------------------------+
-void CheckFVGInversion(int index) {
-    if(fvgZones[index].state != FVG_STATE_MITIGATED) return;
-
-    MqlRates rates[];
-    ArraySetAsSeries(rates, true);
-    if(CopyRates(_Symbol, PERIOD_CURRENT, 0, 3, rates) < 3) return;
-
-    // FIX: usar rates[1] (última barra FECHADA) — rates[0] é barra viva
-    // Inversão deve ser confirmada por fechamento, não por barra em formação
-    if(fvgZones[index].isBullish) {
-        if(rates[1].close < fvgZones[index].lower) {  // FIX: [1]
-            fvgZones[index].state     = FVG_STATE_INVERTED;
-            fvgZones[index].isBullish = false;
-            if(InpPrintFVGs)
-                PrintDebug("IFVG DETECTADO: Bullish FVG invertido para Bearish (barra fechada confirmada)");
-        }
-    } else {
-        if(rates[1].close > fvgZones[index].upper) {  // FIX: [1]
-            fvgZones[index].state     = FVG_STATE_INVERTED;
-            fvgZones[index].isBullish = true;
-            if(InpPrintFVGs)
-                PrintDebug("IFVG DETECTADO: Bearish FVG invertido para Bullish (barra fechada confirmada)");
-        }
-    }
-}
-
 //+------------------------------------------------------------------+
 //| LIMPAR FVGs EXPIRADOS [citation:8]                              |
 //+------------------------------------------------------------------+
@@ -7883,6 +7690,58 @@ void DetectBOSOrderBlocks() {
 //| Expert tick function                                             |
 //+------------------------------------------------------------------+
 void OnTick() {
+    lastTickTimeGlobal = TimeCurrent();
+
+    // ─────────────────────────────────────────────────────────────────────
+    // [R11] ORDEM CORRIGIDA. As guardas de segurança e a atualização dos
+    // buffers agora acontecem ANTES de qualquer detector.
+    // Na v3.2.2 todo o bloco isNewCandle (FVG, swing points, CHoCH, Elliott,
+    // Equal Levels, Breaker Blocks, SuperTrend, VWAP, Order Blocks) e o
+    // UpdateBreakoutMomentumState() rodavam antes de UpdateIndicatorBuffers(),
+    // lendo bufferATR/bufferADX/bufferMACD/bufferBB ainda com os valores do
+    // candle ANTERIOR — exatamente nos detectores que mais dependem de ATR.
+    // ─────────────────────────────────────────────────────────────────────
+    if(!isInitialized || indicatorsCriticalFailure) {
+        if(indicatorsCriticalFailure) {
+            ObjectSetString(0, "_Status", OBJPROP_TEXT, "Status: FALHA CRÍTICA");
+            ObjectSetInteger(0, "_Status", OBJPROP_COLOR, clrRed);
+            ChartRedraw();
+        }
+        return;
+    }
+
+    if(!VerifyAllIndicators()) {
+        indicatorsCriticalFailure = true;
+        PrintDebug("ERRO: Indicadores inválidos detectados. PARANDO ROBÔ!");
+        CloseAllPositions("Falha nos indicadores");
+        return;
+    }
+
+    if(!UpdateIndicatorBuffers()) {
+        indicatorsCriticalFailure = true;
+        PrintDebug("ERRO CRÍTICO: Falha na atualização de buffers. ROBÔ PARADO.");
+        CloseAllPositions("Falha crítica nos buffers");
+        return;
+    }
+
+    if(handleMACDFast != INVALID_HANDLE)
+        UpdateMACDFastBuffer();
+
+    // O regime também precisa estar fresco antes dos detectores: o score de BB,
+    // Premium/Discount, VI e vários gates dependem de currentRegime.
+    if(InpUseMarketRegimeFilter) {
+        // AdaptStrategyToRegime pode recriar os handles de ATR/RSI/BB. Quando
+        // isso acontece os buffers recém-copiados ficam órfãos, então
+        // recarregamos antes de seguir.
+        if(AdaptStrategyToRegime()) {
+            if(!UpdateIndicatorBuffers()) {
+                PrintDebug("AVISO: buffers indisponíveis logo após troca de regime. "
+                           "Aguardando o próximo tick.");
+                return;
+            }
+        }
+    }
+
     static datetime lastCandleTime = 0;
     datetime currentCandleTime = iTime(_Symbol, PERIOD_CURRENT, 0);
     bool isNewCandle = (currentCandleTime != lastCandleTime);
@@ -7971,12 +7830,27 @@ void OnTick() {
         if(InpUseVWAPMTF)
             CalculateVWAPMTF();
 
+        // [R30] DetectSwingPoints agora é INCONDICIONAL e roda PRIMEIRO.
+        // Antes só era chamado sob "InpUseMarketStructure || InpUseLiquidityGrab",
+        // mas dependem dele: DetectCHoCH, DetectElliottWaves,
+        // DetectHarmonicPattern, CheckM5ShiftAfterSweep, UpdateBOSContext,
+        // DetectBOSOrderBlocks, GetMarketStructureScore e o SL estrutural de
+        // CalculateRiskParameters. Com esses dois inputs desligados, todos
+        // operavam sobre um array vazio, em silêncio.
+        DetectSwingPoints(InpSRLookback);
+
         if(InpUseFVG)
             DetectFVGs();
 
-        DetectVolumeImbalances();
-        DetectBPRZones();
+        if(InpUseVI)
+            DetectVolumeImbalances();
 
+        // [R19] DetectBPRZones() removida: preenchia bprZones[] a cada candle e
+        // GetBPRScore() jamais lia esse array — ele usa a sobreposição de dois
+        // FVGs opostos, que é a definição correta de Balanced Price Range.
+
+        // [R12] DetectBOSOrderBlocks depende de swingPoints. Antes rodava ACIMA
+        // de DetectSwingPoints, ou seja, sempre com os swings do candle anterior.
         if(InpUseOrderBlocks) {
             DetectBOSOrderBlocks();
             CleanupOldOrderBlocks();
@@ -7985,10 +7859,6 @@ void OnTick() {
         if(InpUseSR)
             CalculateSupportResistance();
 
-        if(InpUseMarketStructure || InpUseLiquidityGrab)
-            DetectSwingPoints(InpSRLookback);
-
-        // FIX BUG 7: mover para dentro do bloco isNewCandle — não precisa rodar a cada tick
         if(InpUseMarketStructure)
             UpdateBOSContext();
 
@@ -8007,31 +7877,11 @@ void OnTick() {
             DetectBreakerBlocks();
     }  // fim do bloco isNewCandle
 
-    // Atualizar buffer do MACD Fast
-    if(handleMACDFast != INVALID_HANDLE)
-        UpdateMACDFastBuffer();
-
-    // BREAKOUT MOMENTUM — atualiza a cada tick (usa bar[0] viva)
-    // Deve rodar FORA do bloco isNewCandle para capturar spikes em tempo real
+    // BREAKOUT MOMENTUM — atualiza a cada tick (usa bar[0] viva).
+    // Roda FORA do bloco isNewCandle para capturar spikes em tempo real, mas
+    // agora DEPOIS de UpdateIndicatorBuffers() — ele compara o range da barra
+    // viva contra bufferATR[1] e antes lia o ATR desatualizado.
     UpdateBreakoutMomentumState();
-
-    lastTickTimeGlobal = TimeCurrent();
-
-    if(!isInitialized || indicatorsCriticalFailure) {
-        if(indicatorsCriticalFailure) {
-            ObjectSetString(0, "_Status", OBJPROP_TEXT, "Status: FALHA CRÍTICA");
-            ObjectSetInteger(0, "_Status", OBJPROP_COLOR, clrRed);
-            ChartRedraw();
-        }
-        return;
-    }
-
-    if(!VerifyAllIndicators()) {
-        indicatorsCriticalFailure = true;
-        PrintDebug("ERRO: Indicadores inválidos detectados. PARANDO ROBÔ!");
-        CloseAllPositions("Falha nos indicadores");
-        return;
-    }
 
     CheckNewDay();
     UpdateDashboard();
@@ -8042,14 +7892,12 @@ void OnTick() {
     if(isDailyLimitReached) allowNewEntries = false;
     if(!IsWithinTradingHours()) allowNewEntries = false;
     if(!IsTradingDay()) allowNewEntries = false;
-    if(!CheckSpread()) allowNewEntries = false;
 
-    if(!UpdateIndicatorBuffers()) {
-        indicatorsCriticalFailure = true;
-        PrintDebug("ERRO CRÍTICO: Falha na atualização de buffers. ROBÔ PARADO.");
-        CloseAllPositions("Falha crítica nos buffers");
-        return;
-    }
+    // [R14] O bypass de spread do Breakout Momentum ficava inalcançável: este
+    // CheckSpread() barrava a entrada e o OnTick retornava antes de
+    // GenerateWeightedSignal(), onde o bypass estava implementado. Agora o
+    // limite do BM é aplicado aqui, no ponto que realmente decide.
+    if(!CheckSpread(InpUseBreakoutMomentum && g_bm.active)) allowNewEntries = false;
 
     if(InpUseNewsFilter) {
         CheckEconomicCalendar();
@@ -8065,10 +7913,9 @@ void OnTick() {
         }
     }
 
-    if(InpUseMarketRegimeFilter) {
-        currentRegime = DetectMarketRegime();
-        AdaptStrategyToRegime();
-    }
+    // [R11] O bloco de detecção de regime que existia aqui foi promovido para
+    // o topo do OnTick — os detectores do bloco isNewCandle dependem de
+    // currentRegime e antes o liam com um tick de atraso.
 
     CleanClosedTradesData();
     ReconcileOpenRiskRecords();
@@ -8084,8 +7931,15 @@ void OnTick() {
     }
 
     if(aguardandoExecucao) {
-        // FIX 1E: Timeout — se ficou preso por mais de EXEC_TIMEOUT_SEC, libera
-        if(TimeCurrent() - aguardandoSince >= EXEC_TIMEOUT_SEC) {
+        // [R36] Se a posição pendente já materializou, libera imediatamente
+        // em vez de esperar o timeout inteiro.
+        if(CountOpenPositions() > 0) {
+            aguardandoExecucao = false;
+            aguardandoSince    = 0;
+            ReconcileOpenRiskRecords();
+        }
+        // Timeout — se ficou preso por mais de EXEC_TIMEOUT_SEC, libera
+        else if(TimeCurrent() - aguardandoSince >= EXEC_TIMEOUT_SEC) {
             aguardandoExecucao = false;
             aguardandoSince    = 0;
             if(debugEhPermitido)
@@ -8274,52 +8128,14 @@ void OnTick() {
             }
         }
 
-        // Filtro RSI+BB
-        if(bbValid && rsiValid &&
-           ArraySize(bufferBBUpper)>0 && ArraySize(bufferBBLower)>0) {
-            double bid      = SymbolInfoDouble(_Symbol, SYMBOL_BID);
-            double bbRange  = bufferBBUpper[0] - bufferBBLower[0];
-            double bbPos    = (bbRange > 0) ? (bid - bufferBBLower[0]) / bbRange : 0.5;
-            double rsi      = (rsiValid && ArraySize(bufferRSI)>0) ? bufferRSI[0] : 50.0;
-
-            // FIX #6: threshold de exaustão adaptativo por categoria e tendência
-            // Para metais em tendência forte (ADX>40), usar threshold mais alto
-            double rsiExaustBuy  = 63.0;
-            double rsiExaustSell = 37.0;
-            if(assetConfig.category == CAT_METALS || assetConfig.category == CAT_INDICES) {
-                rsiExaustBuy  = 72.0;
-                rsiExaustSell = 28.0;
-            }
-            // Em tendência muito forte (ADX > 40), afrouxar ainda mais
-            if(adxValid && ArraySize(bufferADX)>0 && bufferADX[0] > 40.0) {
-                rsiExaustBuy  = MathMin(rsiExaustBuy  + 5.0, 80.0);
-                rsiExaustSell = MathMax(rsiExaustSell - 5.0, 20.0);
-            }
-
-            bool exaustaoCompra = (signalData.signal == SIGNAL_BUY  && rsi > rsiExaustBuy  && bbPos > 0.70);
-            bool exaustaoVenda  = (signalData.signal == SIGNAL_SELL && rsi < rsiExaustSell && bbPos < 0.30);
-
-            if(exaustaoCompra || exaustaoVenda) {
-                double diRatioBuy  = 1.0, diRatioSell = 1.0;
-                if(adxValid && ArraySize(bufferADXPlus)>0 && ArraySize(bufferADXMinus)>0) {
-                    diRatioBuy  = bufferADXPlus[0]  / MathMax(bufferADXMinus[0], 0.01);
-                    diRatioSell = bufferADXMinus[0] / MathMax(bufferADXPlus[0],  0.01);
-                }
-                bool diOverrideBuy  = (signalData.signal == SIGNAL_BUY  && diRatioBuy  >= 2.5);
-                bool diOverrideSell = (signalData.signal == SIGNAL_SELL && diRatioSell >= 2.5);
-
-                if(!diOverrideBuy && !diOverrideSell) {
-                    if(debugEhPermitido)
-                        Print("GATE RSI+BB: Entrada bloqueada | RSI=", DoubleToString(rsi,1),
-                              " bbPos=", DoubleToString(bbPos*100,0), "%",
-                              " ratio=", DoubleToString(
-                                  signalData.signal==SIGNAL_BUY ? diRatioBuy : diRatioSell, 2), "x");
-                    UpdateDashboardMessage("Bloqueado: RSI+BB zona risco (RSI:" +
-                                           DoubleToString(rsi,1) + ")");
-                    return;
-                }
-            }
-        }
+        // [R27] Filtro RSI+BB duplicado REMOVIDO.
+        // A seção 11 de GenerateWeightedSignal já faz esta checagem, com
+        // limiares mais completos (hard stops em 65/70/72, vetos de MA200,
+        // zonas BB e overrides por DI). A cópia que existia aqui usava outros
+        // números (63/72 com override de DI 2.5x) e podia liberar uma entrada
+        // que a seção 11 tinha acabado de reprovar — ou vice-versa. Manter
+        // duas fontes de verdade para a mesma regra era a causa de decisões
+        // aparentemente contraditórias no log.
 
         // Executa o trade
         ExecuteTrade(signalData);
@@ -8804,15 +8620,24 @@ double GetEnsembleMLPrediction(double &individualPredictions[]) {
     individualPredictions[1] = PredictSingleNetwork(neuralNet2, features);
     individualPredictions[2] = PredictSingleNetwork(neuralNet3, features);
 
-// Média ponderada pela acurácia
-    double totalWeight = neuralNet1.accuracy + neuralNet2.accuracy + neuralNet3.accuracy;
-    if(totalWeight == 0) totalWeight = 1.5;
+// [R29] Média ponderada com PISO de acurácia. net.accuracy = net.winRate, e
+// winRate decai por EMA (*0.99) a cada perda sem limite inferior: numa
+// sequência ruim as três acurácias tendem a zero e totalWeight fica próximo de
+// 0 — a proteção antiga "if(totalWeight == 0)" só capturava o zero exato, então
+// a divisão acabava explodindo a predição. O piso mantém o ensemble estável.
+    const double MIN_NET_WEIGHT = 0.05;
+    double w1 = MathMax(neuralNet1.accuracy, MIN_NET_WEIGHT);
+    double w2 = MathMax(neuralNet2.accuracy, MIN_NET_WEIGHT);
+    double w3 = MathMax(neuralNet3.accuracy, MIN_NET_WEIGHT);
 
-    double ensemblePred = (individualPredictions[0] * neuralNet1.accuracy +
-                           individualPredictions[1] * neuralNet2.accuracy +
-                           individualPredictions[2] * neuralNet3.accuracy) / totalWeight;
+    double totalWeight = w1 + w2 + w3;
+    if(totalWeight <= 0.0) return 0.5;   // impossível com o piso, mas explícito
 
-    return ensemblePred;
+    double ensemblePred = (individualPredictions[0] * w1 +
+                           individualPredictions[1] * w2 +
+                           individualPredictions[2] * w3) / totalWeight;
+
+    return MathMax(0.0, MathMin(1.0, ensemblePred));
 }
 
 //+------------------------------------------------------------------+
@@ -8908,6 +8733,9 @@ void TrainNeuralNetwork(NeuralNetwork &net, double &features[],
     } else {
         net.winRate = net.winRate * 0.99;
     }
+    // [R29] Piso/teto na winRate: sem eles a EMA converge assintoticamente
+    // para 0 durante uma sequência de perdas e a rede some do ensemble.
+    net.winRate  = MathMax(0.05, MathMin(net.winRate, 0.95));
     net.accuracy = net.winRate;
 
     if(net.samplesCollected >= InpMLMinSamples && !net.isTrained) {
@@ -9561,39 +9389,56 @@ bool IsLocalRegimeUnfavorable(ENUM_SIGNAL_TYPE signalDirection) {
 //+------------------------------------------------------------------+
 //| ADAPTAR ESTRATÉGIA AO REGIME                                     |
 //+------------------------------------------------------------------+
-void AdaptStrategyToRegime() {
+// [R11] Retorna true quando algum handle foi recriado, para que o chamador
+// possa recarregar os buffers (os antigos ficam órfãos após IndicatorRelease).
+bool AdaptStrategyToRegime() {
     static ENUM_MARKET_REGIME lastAdaptedRegime = (ENUM_MARKET_REGIME)-1;
+    bool handlesRecreated = false;
 
-    // Calcular novos valores propostos
-    int    newATRPeriod    = InpATRPeriod;
-    int    newRSIPeriod    = InpRSIPeriod;
-    int    newBBPeriod     = InpBBPeriod;
-    double newBBDeviation  = InpBBDeviation;
+    // [R10] Os ajustes de regime agora partem da LINHA DE BASE efetiva
+    // (modo de operação + calibração por ativo), não de InpATRPeriod/
+    // InpRSIPeriod/InpBBPeriod crus. Antes, na primeira troca de regime o
+    // ATR(50) calibrado para metais virava MathMax(10, InpATRPeriod-4) = 10,
+    // e o ATR(100) da cripto idem — a calibração por ativo era descartada.
+    // Os tetos também passam a ser proporcionais à base, para não achatar
+    // ativos que legitimamente precisam de janelas longas.
+    int    newATRPeriod    = g_baseATRPeriod;
+    int    newRSIPeriod    = g_baseRSIPeriod;
+    int    newBBPeriod     = g_baseBBPeriod;
+    double newBBDeviation  = g_baseBBDeviation;
 
     switch(currentRegime) {
         case REGIME_TRENDING_UP:
         case REGIME_TRENDING_DOWN:
+            // Tendência: reagir um pouco mais rápido (-25% da janela)
             if(InpUseDynamicSL)
-                newATRPeriod = MathMax(10, InpATRPeriod - 4);
+                newATRPeriod = MathMax(10, (int)MathRound(g_baseATRPeriod * 0.75));
             break;
 
         case REGIME_RANGING:
-            newRSIPeriod = MathMin(21, InpRSIPeriod + 7);
+            // Range: RSI mais suave (+50% da janela)
+            newRSIPeriod = (int)MathRound(g_baseRSIPeriod * 1.50);
             break;
 
         case REGIME_VOLATILE:
-            newATRPeriod  = MathMin(21, InpATRPeriod + 7);
-            newBBDeviation = InpBBDeviation + 0.5;
+            // Volatilidade: janela de ATR mais longa e bandas mais largas
+            newATRPeriod   = (int)MathRound(g_baseATRPeriod * 1.50);
+            newBBDeviation = g_baseBBDeviation + 0.5;
             break;
 
         case REGIME_UNKNOWN:
             if(InpUseDynamicSL)
-                newATRPeriod = MathMin(21, InpATRPeriod + 3);
+                newATRPeriod = (int)MathRound(g_baseATRPeriod * 1.20);
             break;
 
         default:
             break;
     }
+
+    // Limites de sanidade
+    newATRPeriod = MathMax(5, MathMin(newATRPeriod, 200));
+    newRSIPeriod = MathMax(5, MathMin(newRSIPeriod, 100));
+    newBBPeriod  = MathMax(5, MathMin(newBBPeriod,  100));
 
     // Recriar handles apenas se os parâmetros mudaram
     bool needReinit = (currentRegime != lastAdaptedRegime);
@@ -9611,6 +9456,7 @@ void AdaptStrategyToRegime() {
             handleATR = iATR(_Symbol, PERIOD_CURRENT, ATRPeriodAdjusted);
             atrValid  = (handleATR != INVALID_HANDLE);
             if(atrValid) ArraySetAsSeries(bufferATR, true);
+            handlesRecreated = true;
             if(debugEhPermitido)
                 Print("ATR recriado: período=", ATRPeriodAdjusted,
                       " regime=", EnumToString(currentRegime));
@@ -9626,6 +9472,7 @@ void AdaptStrategyToRegime() {
             handleRSI = iRSI(_Symbol, PERIOD_CURRENT, RSIPeriodAdjusted, PRICE_CLOSE);
             rsiValid  = (handleRSI != INVALID_HANDLE);
             if(rsiValid) ArraySetAsSeries(bufferRSI, true);
+            handlesRecreated = true;
             if(debugEhPermitido)
                 Print("RSI recriado: período=", RSIPeriodAdjusted);
         }
@@ -9646,6 +9493,7 @@ void AdaptStrategyToRegime() {
                 ArraySetAsSeries(bufferBBMiddle, true);
                 ArraySetAsSeries(bufferBBLower,  true);
             }
+            handlesRecreated = true;
             if(debugEhPermitido)
                 Print("BB recriado: período=", BBPeriodAdjusted,
                       " desvio=", DoubleToString(BBDeviationAdjusted, 1));
@@ -9657,6 +9505,8 @@ void AdaptStrategyToRegime() {
                   " | RSI_period=", RSIPeriodAdjusted,
                   " | BB_dev=",     DoubleToString(BBDeviationAdjusted, 1));
     }
+
+    return handlesRecreated;
 }
 //+------------------------------------------------------------------+
 //| DETECTAR PADRÕES DE CANDLESTICK                                   |
@@ -9666,32 +9516,70 @@ ENUM_CANDLE_PATTERN CheckCandlePatterns() {
     ArraySetAsSeries(rates, true);
     if(CopyRates(_Symbol, PERIOD_CURRENT, 0, 4, rates) < 4) return PATTERN_NONE;
 
-    double bodySize = MathAbs(rates[1].close - rates[1].open);
-    double upperWick = rates[1].high - MathMax(rates[1].close, rates[1].open);
-    double lowerWick = MathMin(rates[1].close, rates[1].open) - rates[1].low;
+    // rates[1] = última barra FECHADA (a que estamos classificando)
+    double bodySize   = MathAbs(rates[1].close - rates[1].open);
+    double upperWick  = rates[1].high - MathMax(rates[1].close, rates[1].open);
+    double lowerWick  = MathMin(rates[1].close, rates[1].open) - rates[1].low;
     double totalRange = rates[1].high - rates[1].low;
+    if(totalRange <= 0) return PATTERN_NONE;
 
-// Doji
-    if(bodySize <= totalRange * 0.1)
-        return PATTERN_DOJI;
+    // [R26] Ordem de avaliação corrigida. O teste de Doji
+    // (bodySize <= totalRange*0.1) vinha PRIMEIRO e retornava de imediato,
+    // engolindo todo Hammer e Shooting Star de corpo pequeno — que são
+    // exatamente os mais significativos. O Doji agora é o último recurso.
 
-// Hammer / Hanging Man
-    if(lowerWick >= bodySize * 2 && upperWick <= bodySize * 0.5)
-        return PATTERN_HAMMER;
+    // ── Padrões de 3 velas (mais informativos: avaliados primeiro) ────────
+    // rates[3] = mais antiga, rates[2] = do meio, rates[1] = mais recente
+    double body3 = MathAbs(rates[3].close - rates[3].open);
+    double body2 = MathAbs(rates[2].close - rates[2].open);
+    double range2 = rates[2].high - rates[2].low;
+    bool   smallMiddle = (range2 > 0 && body2 <= range2 * 0.4);
 
-// Shooting Star / Inverted Hammer
-    if(upperWick >= bodySize * 2 && lowerWick <= bodySize * 0.5)
-        return PATTERN_SHOOTING_STAR;
+    // [R26] Morning Star e Evening Star nunca eram retornados pela função,
+    // embora GetPatternReliability(), IsBullishPattern(), IsBearishPattern()
+    // e GetPatternName() já os tratassem — os três primeiros davam a eles
+    // confiabilidade 0.80. Agora são efetivamente detectados.
+    //
+    // Morning Star (reversão de alta): vela longa de baixa → vela pequena
+    // (indecisão) → vela longa de alta que fecha acima do meio da primeira.
+    if(rates[3].close < rates[3].open && body3 > 0 &&
+       smallMiddle &&
+       rates[1].close > rates[1].open &&
+       rates[1].close > (rates[3].open + rates[3].close) / 2.0 &&
+       bodySize > body3 * 0.5)
+        return PATTERN_MORNING_STAR;
 
-// Engulfing Bullish
+    // Evening Star (reversão de baixa): simétrico.
+    if(rates[3].close > rates[3].open && body3 > 0 &&
+       smallMiddle &&
+       rates[1].close < rates[1].open &&
+       rates[1].close < (rates[3].open + rates[3].close) / 2.0 &&
+       bodySize > body3 * 0.5)
+        return PATTERN_EVENING_STAR;
+
+    // ── Engolfos (2 velas) ────────────────────────────────────────────────
     if(rates[1].close > rates[1].open && rates[2].close < rates[2].open &&
-            rates[1].close > rates[2].open && rates[1].open < rates[2].close)
+       rates[1].close > rates[2].open && rates[1].open < rates[2].close)
         return PATTERN_ENGULFING_BULL;
 
-// Engulfing Bearish
     if(rates[1].close < rates[1].open && rates[2].close > rates[2].open &&
-            rates[1].close < rates[2].open && rates[1].open > rates[2].close)
+       rates[1].close < rates[2].open && rates[1].open > rates[2].close)
         return PATTERN_ENGULFING_BEAR;
+
+    // ── Padrões de 1 vela com sombra dominante ───────────────────────────
+    // Exigimos também que a sombra seja relevante frente ao range total, para
+    // não classificar ruído de corpo minúsculo como martelo.
+    if(lowerWick >= bodySize * 2 && upperWick <= bodySize * 0.5 &&
+       lowerWick >= totalRange * 0.5)
+        return PATTERN_HAMMER;
+
+    if(upperWick >= bodySize * 2 && lowerWick <= bodySize * 0.5 &&
+       upperWick >= totalRange * 0.5)
+        return PATTERN_SHOOTING_STAR;
+
+    // ── Doji por último ───────────────────────────────────────────────────
+    if(bodySize <= totalRange * 0.1)
+        return PATTERN_DOJI;
 
     return PATTERN_NONE;
 }
@@ -9702,7 +9590,7 @@ ENUM_CANDLE_PATTERN CheckCandlePatterns() {
 // FIX 2: CalculatePositionSizeVolatility agora aceita o SL real (em pontos)
 // Se slRealPoints=0, usa ATR-based como fallback
 // Garante que o lote corresponde ao RISCO REAL da operação
-double CalculatePositionSizeVolatility(double slRealPoints = 0) {
+double CalculatePositionSizeVolatility(double slRealPoints) {
     if(!atrValid || ArraySize(bufferATR) == 0)
         return NormalizeLot(assetConfig.lotDefault);
 
@@ -9964,48 +9852,6 @@ void ApplyChandelierExit(ulong ticket, long posType) {
         }
     }
 }
-
-//+------------------------------------------------------------------+
-//| Aplicar trailing stop baseado no Parabolic SAR                   |
-//+------------------------------------------------------------------+
-void ApplyParabolicTrailingStop(ulong ticket, long posType) {
-    if(!InpUseParabolicSAR || !sarValid || ArraySize(bufferSAR) == 0) return;
-
-    double sarValue = bufferSAR[0];
-    if(sarValue <= 0) return;
-
-    if(!PositionSelectByTicket(ticket)) return;
-    double currentSL  = PositionGetDouble(POSITION_SL);
-    double currentTP  = PositionGetDouble(POSITION_TP);
-    double openPrice  = PositionGetDouble(POSITION_PRICE_OPEN);
-    double currentBid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
-    double point      = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
-
-    if(posType == POSITION_TYPE_BUY) {
-        // SAR deve estar abaixo do preço atual E ser melhoria
-        bool isImprovement = (sarValue > currentSL + point);
-        bool belowPrice    = (sarValue < currentBid);
-        if(isImprovement && belowPrice) {
-            if(trade.PositionModify(ticket, sarValue, currentTP))
-                if(debugEhPermitido)
-                    Print("⬆ SAR Trailing BUY: ", DoubleToString(sarValue,_Digits));
-        }
-    } else if(posType == POSITION_TYPE_SELL) {
-        // FIX: Para SELL, SAR deve estar ACIMA do preço atual
-        // Removida condição "sarValue < openPrice" que bloqueava trailing quando
-        // SL já estava abaixo do openPrice (posição em lucro profundo)
-        double currentAsk = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
-        bool isImprovement = (currentSL == 0 || sarValue < currentSL - point);
-        bool abovePrice    = (sarValue > currentAsk);
-        if(isImprovement && abovePrice) {
-            if(trade.PositionModify(ticket, sarValue, currentTP))
-                if(debugEhPermitido)
-                    Print("⬇ SAR Trailing SELL: ", DoubleToString(sarValue,_Digits));
-        }
-    }
-}
-
-
 //+------------------------------------------------------------------+
 //| VERIFICAR STOP LOSS POR VALOR POR TRADE                         |
 //+------------------------------------------------------------------+
@@ -10171,13 +10017,20 @@ double CalculateVolatilityPercentile() {
     double atrValues[];
     ArraySetAsSeries(atrValues, true);
 
-    if(CopyBuffer(handleATR, 0, 0, InpVolatilityLookback, atrValues) < InpVolatilityLookback)
+    // [R32] Offset 0, igual ao buffer global de ATR. Antes esta função lia com
+    // offset 0 enquanto UpdateIndicatorBuffers usava offset 1: as duas fontes
+    // de ATR do EA estavam deslocadas em uma barra uma da outra.
+    if(CopyBuffer(handleATR, 0, 0, InpVolatilityLookback + 1, atrValues) < InpVolatilityLookback + 1)
         return 0.5;
 
-    double currentATR = atrValues[0];
-    int countLower = 0;
+    // Referência = última barra FECHADA. Usar a barra viva [0] fazia o
+    // percentil oscilar a cada tick, já que o ATR da barra em formação ainda
+    // está mudando — e é dele que dependem os gates de volatilidade.
+    double currentATR = atrValues[1];
+    if(currentATR <= 0) return 0.5;
 
-    for(int i = 1; i < InpVolatilityLookback; i++) {
+    int countLower = 0;
+    for(int i = 2; i <= InpVolatilityLookback; i++) {
         if(atrValues[i] < currentATR)
             countLower++;
     }
@@ -10790,30 +10643,36 @@ void CalculateIndicatorScores(IndicatorScore &scores[]) {
     // A inclusão dupla gerava contagem inflada e log repetido. Score mantido apenas em GWS.
 
     // ----- 25. Volume Imbalance (VI) -----
-    scores[count].name      = "VI";
-    scores[count].weight    = 8.0;
-    scores[count].buyScore  = 0.0;
-    scores[count].sellScore = 0.0;
-    {
-        double viBuy, viSell;
-        GetVIScore(viBuy, viSell);
-        scores[count].buyScore  = viBuy;
-        scores[count].sellScore = viSell;
+    // [R01] Agora respeita InpUseVI (input que faltava) e usa InpWeightVI
+    // em vez de um peso 8.0 codificado.
+    if(InpUseVI) {
+        scores[count].name      = "VI";
+        scores[count].weight    = InpWeightVI;
+        scores[count].buyScore  = 0.0;
+        scores[count].sellScore = 0.0;
+        {
+            double viBuy, viSell;
+            GetVIScore(viBuy, viSell);
+            scores[count].buyScore  = viBuy;
+            scores[count].sellScore = viSell;
+        }
+        count++;
     }
-    count++;
 
     // ----- 26. Balanced Price Range (BPR) -----
-    scores[count].name      = "BPR";
-    scores[count].weight    = 10.0;
-    scores[count].buyScore  = 0.0;
-    scores[count].sellScore = 0.0;
-    {
-        double bBuy, bSell;
-        GetBPRScore(bBuy, bSell);
-        scores[count].buyScore  = bBuy;
-        scores[count].sellScore = bSell;
+    if(InpUseBPR) {
+        scores[count].name      = "BPR";
+        scores[count].weight    = InpWeightBPR;
+        scores[count].buyScore  = 0.0;
+        scores[count].sellScore = 0.0;
+        {
+            double bBuy, bSell;
+            GetBPRScore(bBuy, bSell);
+            scores[count].buyScore  = bBuy;
+            scores[count].sellScore = bSell;
+        }
+        count++;
     }
-    count++;
 
     // ----- 27. BB Squeeze + Release (inicio de movimento) -----
     // Detecta compressão das BB seguida de expansão brusca = início de trend
@@ -11075,6 +10934,22 @@ void CalculateIndicatorScores(IndicatorScore &scores[]) {
 //| Calcula probabilidade de alta para a hora atual                 |
 //+------------------------------------------------------------------+
 double GetSeasonalProb(int hour, int dayOfWeek, int month) {
+    // [R20] Cache. Esta função é chamada de CalculateIndicatorScores, ou seja,
+    // a cada geração de sinal — e faz um CopyRates de
+    // (InpSeasonalLookbackDays * 24h / periodo) barras: em M5 com 30 dias são
+    // 8.640 barras, mais um laço completo sobre elas, por chamada.
+    // O resultado só pode mudar quando muda a hora (ou o dia/mês), então
+    // memorizamos por chave hora/dia/mês.
+    static int      cachedHour  = -1;
+    static int      cachedDow   = -1;
+    static int      cachedMonth = -1;
+    static double   cachedProb  = 0.5;
+    static datetime cachedAt    = 0;
+
+    if(hour == cachedHour && dayOfWeek == cachedDow && month == cachedMonth &&
+       cachedAt > 0 && TimeCurrent() - cachedAt < 3600)
+        return cachedProb;
+
     int periodSecs = PeriodSeconds(PERIOD_CURRENT);
     if(periodSecs <= 0) periodSecs = 3600;
 
@@ -11084,7 +10959,7 @@ double GetSeasonalProb(int hour, int dayOfWeek, int month) {
     MqlRates rates[];
     ArraySetAsSeries(rates, true);
     int copied = CopyRates(_Symbol, PERIOD_CURRENT, 0, barsNeeded, rates);
-    if(copied < 50) return 0.5;
+    if(copied < 50) return 0.5;   // sem dados: não memoriza (tenta de novo depois)
 
     int countHour = 0, upHour = 0;
     int countDay  = 0, upDay  = 0;
@@ -11114,6 +10989,10 @@ double GetSeasonalProb(int hour, int dayOfWeek, int month) {
                   EnumToString((ENUM_TIMEFRAMES)Period()),
                   " (H:", countHour, " D:", countDay, " M:", countMon,
                   ") — retornando neutro 0.5");
+        // [R20] memoriza também o resultado neutro: sem isso o recálculo
+        // pesado seria refeito a cada sinal justamente no caso mais comum.
+        cachedHour = hour; cachedDow = dayOfWeek; cachedMonth = month;
+        cachedProb = 0.5;  cachedAt  = TimeCurrent();
         return 0.5;
     }
 
@@ -11130,6 +11009,10 @@ double GetSeasonalProb(int hour, int dayOfWeek, int month) {
     if(wTotal <= 0) return 0.5;
 
     double weighted = (probHour * wHour + probDay * wDay + probMon * wMon) / wTotal;
+
+    // [R20] grava o cache
+    cachedHour = hour; cachedDow = dayOfWeek; cachedMonth = month;
+    cachedProb = weighted; cachedAt = TimeCurrent();
 
     if(debugEhPermitido)
         Print(StringFormat("Sazonalidade | H%02d: %.2f (%d) | Dia%d: %.2f (%d) | Mês%d: %.2f (%d) | Final: %.2f",
@@ -12247,37 +12130,19 @@ bool InitializeIndicators() {
     ArraySetAsSeries(bufferMA200, true);
     ArraySetAsSeries(bufferMFI, true);
 
+    // [R09] Antes: "if(!debugEhPermitido) return false;" — uma flag de LOG
+    // alterava o comportamento de segurança. Nas contas listadas em
+    // contaPermiteDebug() o EA inicializava com buffers vazios e passava a
+    // operar às cegas. Falha crítica agora aborta a inicialização sempre.
     if(!UpdateIndicatorBuffers()) {
         Print("ERRO CRÍTICO: Não foi possível copiar dados dos indicadores!");
-        if(!debugEhPermitido)
-            return false;
+        return false;
     }
 
     Print("SUCESSO: Todos os indicadores principais inicializados corretamente!");
     Print("MFI: ", mfiValid ? "OK (Volume avançado)" : "Desativado");
     return true;
 }
-
-//+------------------------------------------------------------------+
-//| CONTAR INDICADORES VÁLIDOS                                       |
-//+------------------------------------------------------------------+
-int CountValidIndicators() {
-    int count = 0;
-    if(rsiValid) count++;
-    if(macdValid) count++;
-    if(adxValid) count++;
-    if(stochValid) count++;
-    if(cciValid) count++;
-    if(bbValid) count++;
-    if(atrValid) count++;
-    if(williamsValid) count++;
-    if(ma9Valid) count++;
-    if(ma21Valid) count++;
-    if(ma50Valid) count++;
-    if(ma200Valid) count++;
-    return count;
-}
-
 //+------------------------------------------------------------------+
 //| ATUALIZAR BUFFERS DE INDICADORES                                 |
 //+------------------------------------------------------------------+
@@ -12366,8 +12231,14 @@ if(copied <= 0) {
         }
     }
 
-    // ATR: offset 1 para evitar barra atual incompleta
-    copied = CopyBuffer(handleATR, 0, 1, bufferSize, bufferATR);
+    // [R04] ATR alinhado com TODOS os demais buffers (offset 0).
+    // Antes usava offset 1, o que fazia bufferATR[0] ser o ATR da barra
+    // fechada [1]. Com isso, os ~62 pontos do código que usam bufferATR[1]
+    // "para pegar a barra fechada" estavam na verdade lendo DUAS barras
+    // atrás, e os que usam [0] liam a barra fechada achando ser a viva.
+    // Convenção agora idêntica à de RSI/MACD/ADX/BB/MA:
+    //   bufferATR[0] = barra viva   |   bufferATR[1] = última fechada
+    copied = CopyBuffer(handleATR, 0, 0, bufferSize, bufferATR);
     if(copied <= 0) {
         if(debugEhPermitido) Print("ERRO CRÍTICO: Falha ao copiar buffer ATR. Código: ", GetLastError());
         allBuffersOK = false;
@@ -12840,19 +12711,35 @@ bool IsTradingDay() {
 //+------------------------------------------------------------------+
 //| VERIFICAR SPREAD                                                 |
 //+------------------------------------------------------------------+
-bool CheckSpread() {
-    long spreadPoints = SymbolInfoInteger(_Symbol, SYMBOL_SPREAD);
-    double spreadPips = (double)spreadPoints / g_pipFactor;
+// [R14][R25] CheckSpread agora compartilha a conversão e o limite com
+// IsSpreadAcceptable e aceita o bypass do Breakout Momentum.
+bool CheckSpread(bool allowBreakoutMomentum) {
+    double spreadPips = GetSpreadPips();
+    if(spreadPips <= 0.0) return true;   // spread indisponível → não bloqueia
 
-    if(spreadPips > assetConfig.spreadMax) {
+    double maxPips = GetMaxSpreadPips(allowBreakoutMomentum);
+
+    if(spreadPips > maxPips) {
         // Log com rate-limit para não poluir o terminal
         static datetime lastSpreadLog = 0;
         if(TimeCurrent() - lastSpreadLog > 60) {
-            Print("Spread alto bloqueando trades: ", spreadPips,
-                  " pips | Máximo: ", assetConfig.spreadMax, " pips");
             lastSpreadLog = TimeCurrent();
+            Print("Spread alto bloqueando trades: ", DoubleToString(spreadPips, 1),
+                  " pips | Máximo: ", DoubleToString(maxPips, 1), " pips",
+                  allowBreakoutMomentum ? " (limite BM)" : "");
         }
         return false;
+    }
+
+    // Spread acima do normal porém dentro da tolerância do breakout explosivo
+    if(allowBreakoutMomentum && spreadPips > assetConfig.spreadMax && InpBMPrintLog) {
+        static datetime lastBMSpreadLog = 0;
+        if(TimeCurrent() - lastBMSpreadLog > 30) {
+            lastBMSpreadLog = TimeCurrent();
+            Print("BREAKOUT_MOMENTUM: spread elevado mas dentro do limite BM (",
+                  DoubleToString(spreadPips, 1), "/", DoubleToString(maxPips, 1),
+                  " pips) — entrada liberada");
+        }
     }
     return true;
 }
@@ -13173,10 +13060,20 @@ void ExecuteTrade(SignalData &signal) {
         return;
     }
 
-    string comment = StringFormat("|%s|Conf:%d|ML:%.2f",
-                                  EnumToString(currentMode),
+    // [R33] O comentário de ordem no MT5 é limitado a 31 caracteres; acima
+    // disso o broker trunca (ou rejeita). O formato antigo
+    // "|MODE_SCALPING_M1|Conf:95|ML:0.50" tem 32. Usamos um código curto de
+    // modo e cortamos por segurança.
+    string modeTag = "AUT";
+    if(currentMode == MODE_SCALPING_M1) modeTag = "SCA";
+    else if(currentMode == MODE_DAYTRADE) modeTag = "DAY";
+    else if(currentMode == MODE_SWING)    modeTag = "SWG";
+
+    string comment = StringFormat("UB|%s|C%d|M%.2f",
+                                  modeTag,
                                   signal.confluence,
                                   signal.mlPrediction);
+    if(StringLen(comment) > 31) comment = StringSubstr(comment, 0, 31);
 
     bool result = (signal.signal == SIGNAL_BUY) ?
                   trade.Buy(lot,  _Symbol, price, sl, tp, comment) :
@@ -13242,6 +13139,22 @@ void ExecuteTrade(SignalData &signal) {
         }
 
         UpdateDashboardMessage("Trade aberto: " + IntegerToString(ticket));
+
+        // [R36] A flag agora tem função real. Com SetAsyncMode(false) o
+        // trade.Buy/Sell é síncrono, então na v3.2.2 aguardandoExecucao era
+        // sempre limpo no fim desta função e o bloco de timeout do OnTick
+        // jamais executava — machinery morta.
+        // Existe porém um caso legítimo de pendência: TRADE_RETCODE_PLACED
+        // (ordem aceita, posição ainda não materializada). Só nesse caso
+        // mantemos a flag, e o timeout do OnTick a libera.
+        if(retcode == TRADE_RETCODE_PLACED && ticket == 0) {
+            aguardandoExecucao = true;
+            aguardandoSince    = TimeCurrent();
+            if(debugEhPermitido)
+                Print("Ordem aceita (PLACED) sem posição confirmada. ",
+                      "Aguardando materialização por até ", EXEC_TIMEOUT_SEC, "s.");
+            return;
+        }
     } else {
         Print("Erro ao executar trade: ", retcode, " | ",
               trade.ResultRetcodeDescription(),
@@ -13249,6 +13162,7 @@ void ExecuteTrade(SignalData &signal) {
     }
 
     aguardandoExecucao = false;
+    aguardandoSince    = 0;
 }
 
 //+------------------------------------------------------------------+
@@ -13393,6 +13307,13 @@ void GetVWAPScore(double &buyScore, double &sellScore) {
     // Distância normalizada do preço ao VWAP (em múltiplos de ATR)
     double distFromVWAP = (bid - g_vwapValue) / atr;
 
+    // [R17] Zona neutra. Antes esta função nunca devolvia 0/0: o piso era
+    // MathMax(proximity*0.80, 0.55) de um lado e 0.40/0.40 em cima do VWAP.
+    // Com peso 12, o VWAP entrava em totalWeight e em activeIndicators em todo
+    // ciclo, inclusive com o preço colado na própria linha — onde ele por
+    // definição não tem viés. Dentro de 0.15xATR o VWAP não vota.
+    if(MathAbs(distFromVWAP) < 0.15) return;
+
     // FIX VWAP-4: crossover deve ser confirmado por barras FECHADAS
     // bid (vivo) pode cruzar o VWAP mid-candle e voltar → falso sinal de 0.90
     // Usar close[1] vs close[2]: ambas barras fechadas e confirmadas
@@ -13447,9 +13368,11 @@ void GetVWAPScore(double &buyScore, double &sellScore) {
         }
 
     } else {
-        // No VWAP = zona de equilíbrio, neutro
-        buyScore  = 0.40;
-        sellScore = 0.40;
+        // [R17] Exatamente em cima do VWAP = equilíbrio. Antes devolvia
+        // 0.40/0.40, que só somava peso dos dois lados e diluía a diferença
+        // entre buyPct e sellPct. Agora não vota.
+        buyScore  = 0.0;
+        sellScore = 0.0;
     }
 
     // ── Boost por alinhamento com MACD ──────────────────────────────
@@ -13564,6 +13487,11 @@ void GetVWAPMTFScore(double &buyScore, double &sellScore) {
 
     // Distância ao VWAP MTF (em múltiplos de ATR)
     double dist = MathAbs(bid - g_vwapMTFValue) / atr;
+
+    // [R17] Zona neutra: colado no VWAP do timeframe superior não há viés
+    // institucional definido. Antes o piso era 0.45 e o indicador (peso 8)
+    // votava em todos os ciclos.
+    if(dist < 0.15) return;
 
     // Score base por posição
     if(bid > g_vwapMTFValue) {
@@ -13802,7 +13730,12 @@ void CheckPartialTP() {
         double sl        = positionInfo.StopLoss();
         double openPrice = positionInfo.PriceOpen();
         double volume    = positionInfo.Volume();
+        // [R23] O preço de referência depende do lado: uma posição de COMPRA
+        // fecha no BID, uma de VENDA fecha no ASK. O código usava bid para os
+        // dois, o que antecipava o parcial das vendas em exatamente 1 spread.
         double bid       = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+        double ask       = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+        double closePx   = (posType == POSITION_TYPE_BUY) ? bid : ask;
 
         // Verificar se partial já foi feito para este ticket
         bool alreadyDone = false;
@@ -13826,8 +13759,8 @@ void CheckPartialTP() {
 
         // Verificar se preço atingiu o nível de partial
         bool hitPartial = false;
-        if(posType == POSITION_TYPE_BUY  && bid >= partialLevel) hitPartial = true;
-        if(posType == POSITION_TYPE_SELL && bid <= partialLevel) hitPartial = true;
+        if(posType == POSITION_TYPE_BUY  && closePx >= partialLevel) hitPartial = true;
+        if(posType == POSITION_TYPE_SELL && closePx <= partialLevel) hitPartial = true;
 
         if(!hitPartial) continue;
 
@@ -13892,10 +13825,16 @@ void CheckPartialTP() {
                     moveOK = trade.PositionModify(ticket, beSL, currentTP2);
                 if(posType == POSITION_TYPE_SELL && (sl == 0 || beSL < sl))
                     moveOK = trade.PositionModify(ticket, beSL, currentTP2);
-                if(moveOK)
+                if(moveOK) {
+                    // [R24] Antes: beBuffer/_Digits — dividia por um CONTADOR
+                    // de casas decimais em vez de pelo tamanho do ponto,
+                    // imprimindo um número sem significado.
+                    double ptLog = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
                     Print("✅ BREAKEVEN SL: ", DoubleToString(beSL, _Digits),
-                          " | Buffer=", DoubleToString(beBuffer/_Digits,1), " pts",
+                          " | Buffer=",
+                          DoubleToString(ptLog > 0 ? beBuffer / ptLog : 0.0, 1), " pts",
                           " | Ticket=", ticket);
+                }
             }
         }
     }
@@ -15124,7 +15063,6 @@ void GetMACDDivergenceScore(double &buyScore, double &sellScore) {
 
     int    lb  = MathMin(7, ArraySize(bufferMACDHist) - 1);
     double atr = (atrValid && ArraySize(bufferATR)>1 && bufferATR[1]>0) ? bufferATR[1] : 3.0;
-    double pt  = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
     double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
 
     // Passo 1: detectar divergencia MACD
@@ -15144,11 +15082,17 @@ void GetMACDDivergenceScore(double &buyScore, double &sellScore) {
     // FIX v3.2: minPD reduzido de atr*0.4 para atr*0.2 (M5 timeframe)
     // Em M5, diferença de 0.4×ATR entre topos/fundos é rara — perdia quase todas as divergências
     // 0.2×ATR é o limiar adequado para M5 conforme literatura de divergências MACD
+    // [R06] Comparação direta em unidades de PREÇO. O código anterior fazia
+    // (priceHigh1-priceHigh2)*pt > minPD: multiplicava uma diferença de preço
+    // pelo point (0.01 no ouro, 0.00001 no forex), encolhendo o valor de 100x
+    // a 100.000x contra um limiar já expresso em preço (atr*0.2). A condição
+    // era matematicamente inalcançável — o indicador de peso 14.0 devolvia
+    // 0/0 em todos os ciclos.
     double minPD = atr*0.2, minHD = atr*0.008;
     bool bearDiv = (barHigh1>0&&barHigh2>0&&barHigh1<barHigh2) &&
-                   ((priceHigh1-priceHigh2)*pt>minPD) && (histHigh2-histHigh1>minHD);
+                   ((priceHigh1-priceHigh2)>minPD) && (histHigh2-histHigh1>minHD);
     bool bullDiv = (barLow1>0&&barLow2>0&&barLow1<barLow2) &&
-                   ((priceLow2-priceLow1)*pt>minPD) && (histLow1-histLow2>minHD);
+                   ((priceLow2-priceLow1)>minPD) && (histLow1-histLow2>minHD);
 
     if(!bearDiv && !bullDiv) return;
 
@@ -15329,11 +15273,26 @@ void DetectVolumeImbalances() {
         viZones[sz].active    = true;
     }
 
-    // Limpar VI zones muito antigas (> 200 barras)
+    // [R18] Poda REAL das zonas antigas. Antes o código apenas marcava
+    // active=false e nunca removia nada do array: viZones[] crescia a cada
+    // candle, indefinidamente, e tanto GetVIScore quanto o fallback de DOM
+    // percorriam a lista inteira a cada tick. Em sessão longa isso é vazamento
+    // de memória e custo de CPU crescente.
     datetime cutoff = iTime(_Symbol, PERIOD_CURRENT, 200);
+    int write = 0;
     for(int i = 0; i < ArraySize(viZones); i++) {
-        if(viZones[i].time < cutoff)
-            viZones[i].active = false;
+        if(viZones[i].time < cutoff) continue;      // expirada: descartada
+        if(write != i) viZones[write] = viZones[i];
+        write++;
+    }
+    ArrayResize(viZones, write);
+
+    // Teto duro de memória: mantém apenas as InpVIMaxZones mais recentes.
+    int excess = ArraySize(viZones) - InpVIMaxZones;
+    if(excess > 0) {
+        for(int i = 0; i < ArraySize(viZones) - excess; i++)
+            viZones[i] = viZones[i + excess];
+        ArrayResize(viZones, ArraySize(viZones) - excess);
     }
 }
 
@@ -15382,10 +15341,18 @@ void GetMACDAccelerationScore(double &buyScore, double &sellScore) {
 void GetVIScore(double &buyScore, double &sellScore) {
     buyScore  = 0.0;
     sellScore = 0.0;
+    if(!InpUseVI) return;
 
-    double bid  = SymbolInfoDouble(_Symbol, SYMBOL_BID);
-    double atr  = (atrValid && ArraySize(bufferATR) > 1) ?
-                  bufferATR[1] / SymbolInfoDouble(_Symbol, SYMBOL_POINT) : 60.0;
+    double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+    // [R37] ATR mantido em unidades de PREÇO. Antes era dividido por point
+    // (convertido para pontos) e logo abaixo comparado contra
+    // MathAbs(bid - viZones[i].high), que está em preço — a razão saía
+    // 100x a 100.000x menor que o real e "nearTop/nearBot" nunca era
+    // verdadeiro fora de uma coincidência exata.
+    double pointVI = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
+    double atr = (atrValid && ArraySize(bufferATR) > 1 && bufferATR[1] > 0) ?
+                 bufferATR[1] : pointVI * 60.0;
+    if(atr <= 0) return;
 
     // FIX VI: filtro de alinhamento com tendência
     // Zonas VI bullish em downtrend forte são frequentemente violadas, não respeitadas
@@ -15427,50 +15394,13 @@ void GetVIScore(double &buyScore, double &sellScore) {
 }
 
 //+------------------------------------------------------------------+
-//| ICT: Detecta BPR (Balanced Price Range)                         |
-//| BPR = consolidação entre equal highs/lows antes de displacement |
+//| [R19] DetectBPRZones() REMOVIDA                                  |
+//| Preenchia bprZones[] a cada candle (janela deslizante de 3-8      |
+//| velas em consolidação), mas GetBPRScore() nunca lia esse array —  |
+//| ele trabalha sobre a sobreposição de dois FVGs opostos, que é a   |
+//| definição canônica de Balanced Price Range. O detector era        |
+//| trabalho puro desperdiçado a cada nova vela.                      |
 //+------------------------------------------------------------------+
-void DetectBPRZones() {
-    ArrayResize(bprZones, 0);
-
-    int lookback = MathMin(InpFVGLookback, 60);
-    double pt    = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
-    double atr   = (atrValid && ArraySize(bufferATR) > 0) ?
-                   bufferATR[0] / pt : 60.0;
-
-    // BPR: janela deslizante de 4-8 velas, range < 40% ATR, seguida de displacement > 60% ATR
-    int windowMin = 3, windowMax = 8;
-
-    for(int i = lookback; i >= windowMax + 2; i--) {
-        for(int w = windowMin; w <= windowMax; w++) {
-            double rangeHigh = -DBL_MAX, rangeLow = DBL_MAX;
-            for(int k = i; k > i - w; k--) {
-                rangeHigh = MathMax(rangeHigh, iHigh(_Symbol, PERIOD_CURRENT, k));
-                rangeLow  = MathMin(rangeLow,  iLow (_Symbol, PERIOD_CURRENT, k));
-            }
-            double rangeSize = (rangeHigh - rangeLow) / pt;
-            if(rangeSize > atr * 0.5) break;  // Range muito grande = não é BPR
-
-            // Verificar displacement após o range
-            double dispHigh = iHigh(_Symbol, PERIOD_CURRENT, i - w);
-            double dispLow  = iLow (_Symbol, PERIOD_CURRENT, i - w);
-            bool bullDisp = (dispLow > rangeHigh) || ((dispHigh - rangeHigh) / pt > atr * 0.6);
-            bool bearDisp = (dispHigh < rangeLow) || ((rangeLow - dispLow)   / pt > atr * 0.6);
-
-            if(bullDisp || bearDisp) {
-                int sz = ArraySize(bprZones);
-                ArrayResize(bprZones, sz + 1);
-                bprZones[sz].high       = rangeHigh;
-                bprZones[sz].low        = rangeLow;
-                bprZones[sz].startTime  = iTime(_Symbol, PERIOD_CURRENT, i);
-                bprZones[sz].active     = true;
-                bprZones[sz].barsInRange = w;
-                break;
-            }
-        }
-    }
-}
-
 //+------------------------------------------------------------------+
 //| ICT: Score baseado em BPR                                       |
 //+------------------------------------------------------------------+
@@ -15478,11 +15408,16 @@ void GetBPRScore(double &buyScore, double &sellScore) {
     buyScore  = 0.0;
     sellScore = 0.0;
 
+    if(!InpUseBPR) return;
     if(ArraySize(fvgZones) < 2) return;
 
-    double bid   = SymbolInfoDouble(_Symbol, SYMBOL_BID);
-    double pt    = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
-    double atr   = (atrValid && ArraySize(bufferATR)>1) ? bufferATR[1] / pt : 60.0;
+    double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+    double pt  = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
+    // [R37] ATR em unidades de PREÇO (antes vinha em pontos e era comparado
+    // contra diferenças de preço, tornando "nearZone" praticamente inatingível).
+    double atr = (atrValid && ArraySize(bufferATR)>1 && bufferATR[1] > 0) ?
+                 bufferATR[1] : pt * 60.0;
+    if(atr <= 0) return;
 
     for(int i = 0; i < ArraySize(fvgZones); i++) {
         // FIX: usar state (não active) — FVG_STATE_NORMAL e FVG_STATE_TESTED são ativos
@@ -15643,8 +15578,10 @@ void ManageOpenPositions() {
     bool isNewCandle = (currentCandle != lastSignalCandle);
 
     SignalData oppositeSignal;
-    oppositeSignal.signal     = SIGNAL_NONE;
-    oppositeSignal.confluence = 0;
+    oppositeSignal.signal         = SIGNAL_NONE;
+    oppositeSignal.confidence     = 0.0;
+    oppositeSignal.confidenceBase = 0.0;
+    oppositeSignal.confluence     = 0;
 
     if(isNewCandle) {
         lastSignalCandle = currentCandle;
@@ -15665,21 +15602,43 @@ void ManageOpenPositions() {
     if(InpUsePartialTP && isNewCandle)
         CheckPartialTP();
 
-    for(int i = PositionsTotal() - 1; i >= 0; i--) {
-        if(!positionInfo.SelectByIndex(i)) continue;
-        if(positionInfo.Symbol() != _Symbol ||
-           positionInfo.Magic()  != InpMagicNumber) continue;
+    // [R13] CheckIndicatorReversal() era chamada DENTRO do loop abaixo. Como ela
+    // própria percorre PositionsTotal() e FECHA posições, o custo virava O(N²) e,
+    // pior, o fechamento invalidava o SelectByIndex(i) do loop externo: posições
+    // podiam ser puladas ou reprocessadas no mesmo tick. Agora roda uma única vez,
+    // antes do loop — mesmo tratamento já dado a CheckValueBasedStopLoss().
+    CheckIndicatorReversal();
 
-        double profit       = positionInfo.Profit() + positionInfo.Swap();
-        double openPrice    = positionInfo.PriceOpen();
-        double currentPrice = positionInfo.PriceCurrent();
-        long   posType      = positionInfo.PositionType();
-        ulong  ticket       = positionInfo.Ticket();
-        // FIX 3: Sempre reler o SL real da posição (não usar cache que fica stale
-        // após trailing modificar). PositionGetDouble garante valor atual do servidor.
-        double sl = PositionSelectByTicket(ticket)
-                    ? PositionGetDouble(POSITION_SL)
-                    : positionInfo.StopLoss();
+    // [R22] Coleta os tickets ANTES de iterar. O loop original misturava
+    // positionInfo.SelectByIndex(i) com PositionSelectByTicket(), que troca a
+    // posição corrente do contexto global e afetava os PositionGetInteger()
+    // seguintes; além disso, fechar uma posição no meio da iteração deslocava os
+    // índices. Trabalhar sobre um snapshot de tickets elimina os dois problemas.
+    ulong  manageTickets[];
+    ArrayResize(manageTickets, 0);
+    for(int i = PositionsTotal() - 1; i >= 0; i--) {
+        ulong t = PositionGetTicket(i);
+        if(t == 0) continue;
+        if(PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+        if((long)PositionGetInteger(POSITION_MAGIC) != InpMagicNumber) continue;
+        int n = ArraySize(manageTickets);
+        ArrayResize(manageTickets, n + 1);
+        manageTickets[n] = t;
+    }
+
+    for(int i = 0; i < ArraySize(manageTickets); i++) {
+        ulong ticket = manageTickets[i];
+        // A posição pode ter sido fechada por CheckIndicatorReversal, pelo
+        // trailing ou pelo próprio broker desde a coleta do snapshot.
+        if(!PositionSelectByTicket(ticket)) continue;
+
+        double profit       = PositionGetDouble(POSITION_PROFIT) +
+                              PositionGetDouble(POSITION_SWAP);
+        double openPrice    = PositionGetDouble(POSITION_PRICE_OPEN);
+        double currentPrice = PositionGetDouble(POSITION_PRICE_CURRENT);
+        long   posType      = PositionGetInteger(POSITION_TYPE);
+        double sl           = PositionGetDouble(POSITION_SL);
+        datetime openTime   = (datetime)PositionGetInteger(POSITION_TIME);
 
         // Trailing stop (respeita BE definido pelo partial TP)
         if(InpUseTrailingStop)
@@ -15689,14 +15648,14 @@ void ManageOpenPositions() {
         if(InpUseChandelierExit)
             ApplyChandelierExit(ticket, posType);
 
-        CheckIndicatorReversal();
+        // Os handlers acima podem ter modificado ou fechado a posição.
+        if(!PositionSelectByTicket(ticket)) continue;
 
         double point = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
         double profitPoints = (posType == POSITION_TYPE_BUY) ?
                                (currentPrice - openPrice) / point :
                                (openPrice - currentPrice) / point;
 
-        datetime openTime    = (datetime)PositionGetInteger(POSITION_TIME);
         int secondsSinceOpen = (int)(TimeCurrent() - openTime);
         int minSecondsToHold = 600;
 
@@ -16049,9 +16008,13 @@ void AddSRLevel(double price, bool isResistance, int index) {
     for(int i = 0; i < ArraySize(srLevels); i++) {
         if(MathAbs(srLevels[i].price - price) < tolerance) {
             srLevels[i].touches++;
-            // CORRIGIDO: divisão em ponto flutuante evita resultado zero por divisão inteira
-            srLevels[i].strength  = (int)MathMax((100.0 - (double)index) / 10.0, 1.0) *
-                                    srLevels[i].touches;
+            // [R31] Resultado limitado a 10. Sem o clamp, base * touches passava
+            // facilmente de 10 e todos os testes do EA que qualificam um nível
+            // como "forte" (strength >= 7, >= 8, >= 9) passavam a aceitar
+            // qualquer nível com muitos toques, além de estourar a escala 0-10
+            // usada por GetOrderBlockScore e pelos fallbacks de liquidez.
+            double baseStrength = MathMax((100.0 - (double)index) / 10.0, 1.0);
+            srLevels[i].strength  = (int)MathMin(baseStrength * srLevels[i].touches, 10.0);
             srLevels[i].lastTouch = TimeCurrent();
             return;
         }
@@ -16063,8 +16026,9 @@ void AddSRLevel(double price, bool isResistance, int index) {
     srLevels[size].price        = price;
     srLevels[size].isResistance = isResistance;
     srLevels[size].touches      = 1;
-    // CORRIGIDO: (int)((100.0 - index) / 10.0) ao invés de (100 - index) / 10
-    srLevels[size].strength     = (int)MathMax((100.0 - (double)index) / 10.0, 1.0);
+    // [R31] Também limitado a 10 para manter a escala consistente.
+    srLevels[size].strength     = (int)MathMin(
+                                      MathMax((100.0 - (double)index) / 10.0, 1.0), 10.0);
     srLevels[size].lastTouch    = TimeCurrent();
 }
 
@@ -16276,6 +16240,24 @@ void ResetDailyStats() {
 //| VERIFICAR LIMITES DIÁRIOS                                        |
 //+------------------------------------------------------------------+
 void CheckDailyLimits() {
+    // [R28] stats.peakBalance era gravado uma única vez no OnInit e
+    // stats.maxDrawdown nunca era escrito — os dois campos existiam na struct
+    // mas ficavam congelados para sempre. Agora são mantidos de fato, com base
+    // na EQUITY (que inclui as posições abertas), que é a medida correta de
+    // drawdown.
+    double equityNow = accountInfo.Equity();
+    if(equityNow > stats.peakBalance) stats.peakBalance = equityNow;
+    if(stats.peakBalance > 0.0) {
+        double ddPct = (stats.peakBalance - equityNow) / stats.peakBalance * 100.0;
+        if(ddPct > stats.maxDrawdown) {
+            stats.maxDrawdown = ddPct;
+            if(debugEhPermitido && ddPct > 1.0)
+                Print("Novo drawdown máximo: ", DoubleToString(ddPct, 2), "%",
+                      " | Pico=", DoubleToString(stats.peakBalance, 2),
+                      " | Equity=", DoubleToString(equityNow, 2));
+        }
+    }
+
     if(isDailyLimitReached) return;
 
     if(stats.dailyProfit <= -InpDailyStopLossUSD) {
@@ -16304,28 +16286,6 @@ void CheckDailyLimits() {
         SendNotification(msg); // FIX #7: notificação push
     }
 }
-
-//+------------------------------------------------------------------+
-//| AJUSTAR LOTE DINÂMICO                                            |
-//+------------------------------------------------------------------+
-void AdjustDynamicLot() {
-    if(stats.consecutiveWins > 0) {
-        stats.currentLot += InpLotIncrementProfit;
-    }
-
-    if(stats.consecutiveLosses >= InpConsecutiveLossesReset) {
-        stats.currentLot = assetConfig.lotDefault;
-        Print("Lote resetado após ", stats.consecutiveLosses, " perdas");
-    } else if(stats.consecutiveLosses > 0) {
-        stats.currentLot -= InpLotDecrementLoss;
-    }
-
-    stats.currentLot = NormalizeLot(stats.currentLot);
-
-    Print("Lote ajustado para: ", stats.currentLot,
-          " (Min: ", InpMinLotSize, ", Max: ", InpMaxLotSize, ")");
-}
-
 //+------------------------------------------------------------------+
 //| FECHAR TODAS AS POSIÇÕES                                         |
 //+------------------------------------------------------------------+
@@ -16414,52 +16374,6 @@ ENUM_TIMEFRAMES GetMTFPeriod() {
     }
     return higherTF;
 }
-
-// --- Validação: enquanto o timeframe superior não tiver dados suficientes, sobe mais um nível ---
-
-ENUM_TIMEFRAMES GetHigherTimeframe() {
-    return GetMTFPeriod();
-}
-
-bool IsHighImpactNewsPeriod() {
-    if(!InpUseNewsFilter) return false;
-
-    EconomicEvent events[];
-    GetRelevantEconomicEvents(events);
-
-    datetime now = TimeCurrent();
-
-    for(int i = 0; i < ArraySize(events); i++) {
-        // Filtra apenas eventos de alta importância (3 = High)
-        if(events[i].importance < 3) continue;
-
-        // Eventos FUTUROS
-        if(events[i].time > now) {
-            int minutesToEvent = (int)((events[i].time - now) / 60);
-            if(minutesToEvent <= InpNewsMinutesBefore) {
-                if(debugEhPermitido)
-                    Print("IsHighImpactNewsPeriod: Evento HIGH em ", minutesToEvent,
-                          " min | ", events[i].name,
-                          " (", events[i].currency, ")");
-                return true;
-            }
-        }
-        // Eventos PASSADOS (divulgados recentemente)
-        else if(events[i].hasActual) {
-            int minutesAfter = (int)((now - events[i].time) / 60);
-            if(minutesAfter <= InpNewsMinutesAfter) {
-                if(debugEhPermitido)
-                    Print("IsHighImpactNewsPeriod: Evento HIGH há ", minutesAfter,
-                          " min | ", events[i].name,
-                          " (", events[i].currency, ")");
-                return true;
-            }
-        }
-    }
-
-    return false;
-}
-
 //+------------------------------------------------------------------+
 //| CRIAR DASHBOARD                                                  |
 //+------------------------------------------------------------------+
@@ -17079,61 +16993,5 @@ bool IsIndicatorValid(string indicatorName) {
     if(indicatorName == "MA") return ma9Valid && ma21Valid;
     return false;
 }
-
-//+------------------------------------------------------------------+
-//| FUNÇÕES ADICIONAIS                                               |
-//+------------------------------------------------------------------+
-void CollectMLSampleWithResult(ENUM_SIGNAL_TYPE signal, double profit) {
-    // [CORRIGIDO] Esta função agora apenas atualiza estatísticas.
-    // O registro com features corretas é criado em ExecuteTrade().
-    // O treino é feito em OnTrade() com as features da abertura.
-    // Mantida por compatibilidade com o restante do código que a chama.
-
-    // Atualizar o último registro pendente se ainda não foi fechado
-    // por algum caminho alternativo
-    for(int i = ArraySize(mlHistory) - 1; i >= 0; i--) {
-        if(mlHistory[i].closeTime == 0 && mlHistory[i].profit == 0) {
-            mlHistory[i].closeTime = TimeCurrent();
-            mlHistory[i].profit    = profit;
-            mlHistory[i].result    = profit;
-            mlHistory[i].isWin     = (profit > 0);
-            // Não treina aqui — OnTrade() já treinou com features corretas
-            break;
-        }
-    }
-}
-
-//+------------------------------------------------------------------+
-//|                                                                  |
-//+------------------------------------------------------------------+
-void UpdateMLWithTradeResult(ulong ticket) {
-    if(HistoryDealSelect(ticket)) {
-        double profit = HistoryDealGetDouble(ticket, DEAL_PROFIT) +
-                         HistoryDealGetDouble(ticket, DEAL_SWAP) +
-                         HistoryDealGetDouble(ticket, DEAL_COMMISSION) +
-                         HistoryDealGetDouble(ticket, DEAL_FEE);
-        ENUM_DEAL_ENTRY entry = (ENUM_DEAL_ENTRY)HistoryDealGetInteger(ticket, DEAL_ENTRY);
-
-        if(entry == DEAL_ENTRY_OUT || entry == DEAL_ENTRY_OUT_BY) {
-            for(int i = ArraySize(mlHistory) - 1; i >= 0; i--) {
-                if(mlHistory[i].closeTime == 0 && mlHistory[i].profit == 0) {
-                    mlHistory[i].closeTime = TimeCurrent();
-                    mlHistory[i].profit = profit;
-                    mlHistory[i].result = profit;
-                    mlHistory[i].isWin = (profit > 0);
-
-                    if(InpUseML && ArraySize(mlHistory[i].features) > 0) {
-                        TrainNeuralNetwork(neuralNet1, mlHistory[i].features, mlHistory[i].signal, profit);
-                        TrainNeuralNetwork(neuralNet2, mlHistory[i].features, mlHistory[i].signal, profit);
-                        TrainNeuralNetwork(neuralNet3, mlHistory[i].features, mlHistory[i].signal, profit);
-                    }
-                    break;
-                }
-            }
-        }
-    }
-}
-
-
 //+------------------------------------------------------------------+
 //+------------------------------------------------------------------+
