@@ -1,0 +1,89 @@
+name: Checagem MQL5
+
+# Roda em qualquer push e em qualquer pull request que toque no código-fonte
+# ou no próprio checador.
+on:
+  push:
+    paths:
+      - "**.mq5"
+      - "**.mqh"
+      - "tools/mql5_check.py"
+      - ".github/workflows/mql5-check.yml"
+  pull_request:
+    paths:
+      - "**.mq5"
+      - "**.mqh"
+      - "tools/mql5_check.py"
+      - ".github/workflows/mql5-check.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  static-check:
+    name: Análise estática
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Autoteste do checador e da auditoria
+        # Um checador que parou de detectar coisas é pior que nenhum: ele dá
+        # segurança falsa. O mesmo vale para a auditoria de pesos — um número
+        # errado passa a ser citado como se fosse medido. Isto roda antes de
+        # confiarmos no resultado de qualquer um dos dois.
+        run: |
+          python3 tools/test_mql5_check.py
+          python3 tools/test_weight_audit.py
+
+      - name: Rodar checagem estática
+        id: check
+        run: |
+          set -o pipefail
+          python3 tools/mql5_check.py 2>&1 | tee resultado.txt
+
+      - name: Auditoria de pesos do score
+        id: pesos
+        # Informativo, não bloqueante: mostra quanto do voto cada família de
+        # indicadores concentra. Foi assim que se descobriu que o MACD tinha
+        # 15,2% do peso com seis componentes lendo a mesma coisa.
+        if: always()
+        run: |
+          set -o pipefail
+          python3 tools/weight_audit.py 2>&1 | tee pesos.txt
+
+      - name: Resumo no PR
+        # Publica o resultado mesmo quando a checagem falha, para que o
+        # motivo apareça sem precisar abrir o log do job.
+        if: always()
+        run: |
+          {
+            echo "## Checagem estática MQL5"
+            echo
+            if [ "${{ steps.check.outcome }}" = "success" ]; then
+              echo "Resultado: **passou**"
+            else
+              echo "Resultado: **falhou**"
+            fi
+            echo
+            echo '```'
+            cat resultado.txt 2>/dev/null || echo "(sem saída)"
+            echo '```'
+            echo
+            echo "### Distribuição de peso do score"
+            echo
+            echo '```'
+            cat pesos.txt 2>/dev/null || echo "(sem saída)"
+            echo '```'
+            echo
+            echo "> Esta checagem é um pré-filtro, **não** o compilador da"
+            echo "> MetaQuotes. Compile no MetaEditor e valide no Strategy"
+            echo "> Tester antes de operar em conta real."
+          } >> "$GITHUB_STEP_SUMMARY"
